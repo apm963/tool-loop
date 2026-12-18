@@ -1,0 +1,93 @@
+import { encodeSigned, type SignedEvent } from '@toolloop/core';
+import { DIFFERENT_IDENTITY, sameKey, type Store, type StoredIdentity } from './store';
+
+const DB_VERSION = 1;
+const META = 'meta';
+const EVENTS = 'events';
+const IDENTITY_KEY = 'identity';
+
+interface EventRow {
+  id: string;
+  wire: Uint8Array;
+}
+
+export class IndexedDbStore implements Store {
+  private db: Promise<IDBDatabase> | undefined;
+
+  constructor(
+    private readonly name = 'toolloop',
+    private readonly factory: IDBFactory = indexedDB,
+  ) {}
+
+  async loadIdentity(): Promise<StoredIdentity | null> {
+    const tx = (await this.open()).transaction(META, 'readonly');
+    return readIdentity(tx);
+  }
+
+  async saveIdentity(identity: StoredIdentity): Promise<void> {
+    const tx = (await this.open()).transaction(META, 'readwrite');
+    // Read and write in one transaction so the overwrite check can't race another tab.
+    const existing = await readIdentity(tx);
+    if (existing && !sameKey(existing.secretKey, identity.secretKey)) {
+      tx.abort();
+      throw new Error(DIFFERENT_IDENTITY);
+    }
+    tx.objectStore(META).put({ ...identity }, IDENTITY_KEY);
+    await committed(tx);
+  }
+
+  async loadEvents(): Promise<Uint8Array[]> {
+    const tx = (await this.open()).transaction(EVENTS, 'readonly');
+    const rows = await result<EventRow[]>(tx.objectStore(EVENTS).getAll());
+    return rows.map((row) => new Uint8Array(row.wire));
+  }
+
+  async appendEvents(events: SignedEvent[]): Promise<void> {
+    const tx = (await this.open()).transaction(EVENTS, 'readwrite');
+    const store = tx.objectStore(EVENTS);
+    // put, not add: an event's bytes are fixed by its id, so rewriting one is harmless.
+    try {
+      for (const event of events) store.put({ id: event.id, wire: encodeSigned(event) } satisfies EventRow);
+    } catch (error) {
+      // Without this the rows queued so far would still commit: all or nothing.
+      tx.abort();
+      throw error;
+    }
+    await committed(tx);
+  }
+
+  private open(): Promise<IDBDatabase> {
+    this.db ??= new Promise((resolve, reject) => {
+      const request = this.factory.open(this.name, DB_VERSION);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore(META);
+        request.result.createObjectStore(EVENTS, { keyPath: 'id' });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => reject(new Error('database upgrade blocked by another tab'));
+    });
+    return this.db;
+  }
+}
+
+async function readIdentity(tx: IDBTransaction): Promise<StoredIdentity | null> {
+  const row = await result<StoredIdentity | undefined>(tx.objectStore(META).get(IDENTITY_KEY));
+  return row ? { ...row, secretKey: new Uint8Array(row.secretKey) } : null;
+}
+
+function result<T>(request: IDBRequest): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result as T);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+/** Resolves only when the transaction has committed, which is when the data is actually durable. */
+function committed(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('transaction aborted'));
+  });
+}

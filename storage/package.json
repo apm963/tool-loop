@@ -1,0 +1,21 @@
+{
+  "name": "@toolloop/storage",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@toolloop/core": "*"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "5.1.2",
+    "fake-indexeddb": "6.2.8",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

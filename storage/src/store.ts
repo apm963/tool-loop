@@ -1,0 +1,28 @@
+import type { SignedEvent } from '@toolloop/core';
+
+export interface StoredIdentity {
+  /** 32-byte Ed25519 seed, stored unencrypted. Anything that can read this origin's storage can read it. */
+  secretKey: Uint8Array;
+  displayName: string;
+  createdAt: number;
+}
+
+/**
+ * Durable storage for one device. Holds the identity and the raw signed
+ * events; everything else is derived from those on load.
+ */
+export interface Store {
+  loadIdentity(): Promise<StoredIdentity | null>;
+  /** Saves the identity. Rejects if a different key is already stored, so a key can't be lost by accident. */
+  saveIdentity(identity: StoredIdentity): Promise<void>;
+  /** Wire bytes of every stored event, in no particular order. */
+  loadEvents(): Promise<Uint8Array[]>;
+  /** Stores events, ignoring any already present. Resolves once they are durable. */
+  appendEvents(events: SignedEvent[]): Promise<void>;
+}
+
+export function sameKey(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}
+
+export const DIFFERENT_IDENTITY = 'a different identity is already stored on this device';

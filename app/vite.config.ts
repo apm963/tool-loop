@@ -1,0 +1,44 @@
+/// <reference types="vitest/config" />
+import { defineConfig, type Plugin } from 'vite';
+import solid from 'vite-plugin-solid';
+import { serviceWorker } from './build/service-worker.ts';
+
+/**
+ * The private key lives in this origin's storage, so any injected script could
+ * steal it. Allow nothing but our own files: no inline script or style, no
+ * third-party hosts, no outbound requests.
+ */
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data: blob:",
+  "connect-src 'self'",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+
+/** Build only: Vite's dev server relies on inline scripts and styles for hot reload. */
+function contentSecurityPolicy(): Plugin {
+  return {
+    name: 'toolloop-csp',
+    apply: 'build',
+    transformIndexHtml: () => [
+      { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: CSP }, injectTo: 'head-prepend' },
+    ],
+  };
+}
+
+export default defineConfig(({ mode }) => ({
+  // Relative URLs, so the build works from a GitHub Pages sub-path without configuration.
+  base: './',
+  plugins: [solid(), ...(mode === 'test' ? [] : [contentSecurityPolicy(), serviceWorker()])],
+  build: { target: 'es2022' },
+  test: {
+    environment: 'jsdom',
+    include: ['test/**/*.test.{ts,tsx}'],
+  },
+}));

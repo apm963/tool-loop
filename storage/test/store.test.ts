@@ -1,0 +1,131 @@
+import { createTool, generateIdentity, updateTool, EventLog, encodeSigned } from '@toolloop/core';
+import { IDBFactory } from 'fake-indexeddb';
+import { describe, expect, it } from 'vitest';
+import { IndexedDbStore } from '../src/indexeddb';
+import { openLog } from '../src/load';
+import { MemoryStore } from '../src/memory';
+import type { Store, StoredIdentity } from '../src/store';
+
+const me = generateIdentity();
+const stored: StoredIdentity = { secretKey: me.secretKey, displayName: 'Adam', createdAt: 123 };
+
+/** Each case gets a factory that can reopen the same underlying data, as a page reload would. */
+const implementations: [string, () => () => Store][] = [
+  ['MemoryStore', () => { const s = new MemoryStore(); return () => s; }],
+  ['IndexedDbStore', () => { const idb = new IDBFactory(); return () => new IndexedDbStore('test', idb); }],
+];
+
+describe.each(implementations)('%s', (_name, make) => {
+  it('starts empty', async () => {
+    const store = make()();
+    expect(await store.loadIdentity()).toBeNull();
+    expect(await store.loadEvents()).toEqual([]);
+  });
+
+  it('keeps the identity across a reopen', async () => {
+    const open = make();
+    await open().saveIdentity(stored);
+    const loaded = await open().loadIdentity();
+    expect(loaded).toEqual(stored);
+    expect(loaded?.secretKey).toBeInstanceOf(Uint8Array);
+  });
+
+  it('allows re-saving the same identity, for example to change the display name', async () => {
+    const store = make()();
+    await store.saveIdentity(stored);
+    await store.saveIdentity({ ...stored, displayName: 'Adam M' });
+    expect((await store.loadIdentity())?.displayName).toBe('Adam M');
+  });
+
+  it('refuses to overwrite the identity with a different key', async () => {
+    const store = make()();
+    await store.saveIdentity(stored);
+    const other = { ...stored, secretKey: generateIdentity().secretKey };
+    await expect(store.saveIdentity(other)).rejects.toThrow(/different identity/);
+    expect(await store.loadIdentity()).toEqual(stored);
+  });
+
+  it('keeps events across a reopen and ignores duplicates', async () => {
+    const open = make();
+    const tool = createTool(me, { name: 'Drill' }, { now: 1 });
+    const other = createTool(me, { name: 'Saw' }, { now: 2 });
+    await open().appendEvents([tool]);
+    await open().appendEvents([tool, other]);
+    const wires = await open().loadEvents();
+    expect(wires).toHaveLength(2);
+    expect(wires.map((w) => Array.from(w)).sort()).toEqual(
+      [tool, other].map((e) => Array.from(encodeSigned(e))).sort(),
+    );
+  });
+
+  it('accepts an empty append', async () => {
+    const store = make()();
+    await store.appendEvents([]);
+    expect(await store.loadEvents()).toEqual([]);
+  });
+});
+
+describe('openLog', () => {
+  it('rebuilds the log, re-verifying every stored event', async () => {
+    const store = new MemoryStore();
+    const tool = createTool(me, { name: 'Drill' }, { now: 1 });
+    const log = new EventLog();
+    log.add(tool);
+    const renamed = updateTool(me, log.view(tool.id)!, { name: 'Big drill' }, 2);
+    await store.appendEvents([tool, renamed]);
+
+    const opened = await openLog(store);
+    expect(opened.skipped).toBe(0);
+    expect(opened.log.size).toBe(2);
+    expect(opened.log.view(tool.id)?.name).toBe('Big drill');
+  });
+
+  it('skips and counts stored events that no longer verify', async () => {
+    const tool = createTool(me, { name: 'Drill' }, { now: 1 });
+    const wire = encodeSigned(tool);
+    const corrupt = wire.slice();
+    corrupt[corrupt.length - 1] = corrupt[corrupt.length - 1]! ^ 1;
+    const store: Store = {
+      loadIdentity: async () => null,
+      saveIdentity: async () => {},
+      appendEvents: async () => {},
+      loadEvents: async () => [wire, corrupt],
+    };
+    const opened = await openLog(store);
+    expect(opened.skipped).toBe(1);
+    expect(opened.log.size).toBe(1);
+  });
+});
+
+describe('IndexedDbStore failures', () => {
+  /** A factory whose open request fires the given handler instead of succeeding. */
+  const failingFactory = (handler: 'onerror' | 'onblocked', error: Error | null) =>
+    ({
+      open() {
+        const request = { error } as unknown as IDBOpenDBRequest;
+        queueMicrotask(() => request[handler]?.(new Event('x') as IDBVersionChangeEvent));
+        return request;
+      },
+    }) as unknown as IDBFactory;
+
+  it('rejects when the database cannot be opened', async () => {
+    const store = new IndexedDbStore('test', failingFactory('onerror', new Error('storage disabled')));
+    await expect(store.loadIdentity()).rejects.toThrow('storage disabled');
+  });
+
+  it('rejects when another tab blocks the upgrade', async () => {
+    const store = new IndexedDbStore('test', failingFactory('onblocked', null));
+    await expect(store.loadEvents()).rejects.toThrow(/blocked/);
+  });
+
+  it('rejects an append whose transaction fails, and stores none of it', async () => {
+    const idb = new IDBFactory();
+    const store = new IndexedDbStore('test', idb);
+    const good = createTool(me, { name: 'Drill' }, { now: 1 });
+    // A row IndexedDB cannot store: structured clone refuses functions.
+    const bad = { ...good, id: 'bad', payload: good.payload, sig: good.sig } as typeof good;
+    Object.defineProperty(bad, 'id', { get: () => () => 'not cloneable' });
+    await expect(store.appendEvents([good, bad])).rejects.toThrow();
+    expect(await new IndexedDbStore('test', idb).loadEvents()).toEqual([]);
+  });
+});
