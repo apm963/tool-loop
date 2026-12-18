@@ -201,3 +201,11 @@ No new protocol: on a peer joining, send them a summary; on learning anything ne
 ## 39. Offers can be accepted from a list (2026-12-18)
 
 An offer is an ordinary event, so it reaches its recipient through any sync, live or manual. The app lists open offers addressed to you under "Waiting for you". With live sync on at both ends, a loan can therefore be arranged remotely with no codes exchanged. The QR/link handover remains for when a sync has not happened.
+
+## 40. Web address `toolloop.mazzy.xyz`, application ID `xyz.mazzy.toolloop` (2026-12-18)
+
+**Address.** A subdomain of a domain Adam already owns; no dedicated domain yet. The address is not cosmetic: browsers tie stored data to the origin, so every identity created at this address lives or dies with it, and invite and handover links embed it. Moving later means every user restoring from a backup at the new address. `toolloop` was chosen over `loop` because it says what it is; if the app is renamed, the old subdomain has to stay up regardless.
+
+**Application ID.** Reverse-DNS of a domain Adam controls, which is the convention both stores expect and gives a pattern for later apps (`xyz.mazzy.<app>`). `com.apm963.*` would imply owning apm963.com, and `mazzy-xyz` is not valid in an Android package name (no hyphens). Proposed, not yet used anywhere; it becomes permanent at the first store upload.
+
+**Hosting: S3 behind CloudFront, not yet set up.** S3 website hosting alone is HTTP-only, and the app needs HTTPS for the camera, the service worker and installation. CloudFront also allows things GitHub Pages cannot: a real CSP response header including `frame-ancestors` (see decision 18), and the correct content type for the extensionless `apple-app-site-association` file that iOS Universal Links require. mazzy.xyz itself is already S3 behind CloudFront. Its certificate does not cover subdomains and its DNS is at the registrar, not Route 53, so a new certificate and two DNS records added by hand are needed.
