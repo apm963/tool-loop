@@ -1,0 +1,252 @@
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+import { decodeCanonical, encodeCanonical } from './codec';
+import type { EventId, PublicKey, ToolEvent } from './events';
+
+export class SchemaError extends Error {}
+
+export const FORMAT_VERSION = 1;
+
+/** Wire keys. Integers keep payloads small. Never renumber: that changes every event ID. */
+const K = {
+  v: 0,
+  type: 1,
+  author: 2,
+  tool: 3,
+  prev: 4,
+  ts: 5,
+  nonce: 6,
+  name: 7,
+  category: 8,
+  notes: 9,
+  photo: 10,
+  to: 11,
+  due: 12,
+  allowReshare: 13,
+  outcome: 14,
+  note: 15,
+  rev: 16,
+  listing: 17,
+} as const;
+
+const TYPE_CODES = {
+  'tool.created': 1,
+  'transfer.offer': 2,
+  'transfer.accept': 3,
+  'owner.reclaim': 4,
+  'tool.updated': 5,
+} as const;
+const LISTING_CODES = { listed: 1, paused: 2, retired: 3 } as const;
+const OUTCOME_CODES = { returned: 1, lost: 2 } as const;
+
+const MAX_NAME = 100;
+const MAX_CATEGORY = 40;
+const MAX_NOTES = 500;
+
+/** Encodes and validates. Throws SchemaError rather than produce bytes `decodePayload` would refuse. */
+export function encodePayload(event: ToolEvent): Uint8Array {
+  const f = new Map<number, unknown>([
+    [K.v, FORMAT_VERSION],
+    [K.type, TYPE_CODES[event.type]],
+    [K.author, bytes(event.author)],
+  ]);
+  const optional = (key: number, value: unknown) => {
+    if (value !== undefined) f.set(key, value);
+  };
+  switch (event.type) {
+    case 'tool.created':
+      f.set(K.ts, event.ts);
+      f.set(K.nonce, bytes(event.nonce));
+      f.set(K.name, event.name);
+      optional(K.category, event.category);
+      optional(K.notes, event.notes);
+      optional(K.photo, event.photo === undefined ? undefined : bytes(event.photo));
+      break;
+    case 'transfer.offer':
+      f.set(K.tool, bytes(event.tool));
+      f.set(K.prev, bytes(event.prev));
+      f.set(K.ts, event.ts);
+      f.set(K.to, bytes(event.to));
+      optional(K.due, event.due);
+      // Present only when true, so there is one encoding for "false".
+      if (event.allowReshare) f.set(K.allowReshare, true);
+      break;
+    case 'transfer.accept':
+      f.set(K.tool, bytes(event.tool));
+      f.set(K.prev, bytes(event.prev));
+      break;
+    case 'owner.reclaim':
+      f.set(K.tool, bytes(event.tool));
+      f.set(K.prev, [...new Set(event.prev)].sort().map(bytes));
+      f.set(K.ts, event.ts);
+      f.set(K.outcome, OUTCOME_CODES[event.outcome]);
+      optional(K.note, event.note);
+      break;
+    case 'tool.updated':
+      f.set(K.tool, bytes(event.tool));
+      f.set(K.ts, event.ts);
+      f.set(K.rev, event.rev);
+      f.set(K.name, event.name);
+      optional(K.category, event.category);
+      optional(K.notes, event.notes);
+      optional(K.photo, event.photo === undefined ? undefined : bytes(event.photo));
+      f.set(K.listing, LISTING_CODES[event.listing]);
+      break;
+  }
+  const encoded = encodeCanonical(f);
+  decodePayload(encoded);
+  return encoded;
+}
+
+export function decodePayload(payload: Uint8Array): ToolEvent {
+  let raw: unknown;
+  try {
+    raw = decodeCanonical(payload);
+  } catch (cause) {
+    throw new SchemaError('payload is not canonical CBOR', { cause });
+  }
+  if (!(raw instanceof Map)) throw new SchemaError('payload is not a map');
+  const r = new Fields(raw);
+
+  if (r.uint(K.v) !== FORMAT_VERSION) throw new SchemaError('unsupported version');
+  const type = r.uint(K.type);
+  const author = r.hex(K.author, 32) as PublicKey;
+  let event: ToolEvent;
+  switch (type) {
+    case TYPE_CODES['tool.created']:
+      event = {
+        type: 'tool.created',
+        author,
+        ts: r.uint(K.ts),
+        nonce: r.hex(K.nonce, 16),
+        name: r.text(K.name, MAX_NAME),
+        ...r.opt('category', K.category, () => r.text(K.category, MAX_CATEGORY)),
+        ...r.opt('notes', K.notes, () => r.text(K.notes, MAX_NOTES)),
+        ...r.opt('photo', K.photo, () => r.hex(K.photo, 32)),
+      };
+      break;
+    case TYPE_CODES['transfer.offer']:
+      event = {
+        type: 'transfer.offer',
+        author,
+        tool: r.hex(K.tool, 32) as EventId,
+        prev: r.hex(K.prev, 32) as EventId,
+        ts: r.uint(K.ts),
+        to: r.hex(K.to, 32) as PublicKey,
+        ...r.opt('due', K.due, () => r.uint(K.due)),
+        allowReshare: r.flag(K.allowReshare),
+      };
+      break;
+    case TYPE_CODES['transfer.accept']:
+      event = {
+        type: 'transfer.accept',
+        author,
+        tool: r.hex(K.tool, 32) as EventId,
+        prev: r.hex(K.prev, 32) as EventId,
+      };
+      break;
+    case TYPE_CODES['owner.reclaim']:
+      event = {
+        type: 'owner.reclaim',
+        author,
+        tool: r.hex(K.tool, 32) as EventId,
+        prev: r.idList(K.prev),
+        ts: r.uint(K.ts),
+        outcome: r.code(K.outcome, OUTCOME_CODES),
+        ...r.opt('note', K.note, () => r.text(K.note, MAX_NOTES)),
+      };
+      break;
+    case TYPE_CODES['tool.updated']:
+      event = {
+        type: 'tool.updated',
+        author,
+        tool: r.hex(K.tool, 32) as EventId,
+        ts: r.uint(K.ts),
+        rev: r.uint(K.rev) || r.fail(K.rev, 'expected a revision of 1 or more'),
+        name: r.text(K.name, MAX_NAME),
+        ...r.opt('category', K.category, () => r.text(K.category, MAX_CATEGORY)),
+        ...r.opt('notes', K.notes, () => r.text(K.notes, MAX_NOTES)),
+        ...r.opt('photo', K.photo, () => r.hex(K.photo, 32)),
+        listing: r.code(K.listing, LISTING_CODES),
+      };
+      break;
+    default:
+      throw new SchemaError(`unknown event type ${type}`);
+  }
+  r.done();
+  return event;
+}
+
+/** Typed access to a decoded map that also tracks which keys were read, so leftovers can be rejected. */
+class Fields {
+  private readonly seen = new Set<unknown>();
+  constructor(private readonly map: Map<unknown, unknown>) {}
+
+  raw(key: number): unknown {
+    this.seen.add(key);
+    return this.map.get(key);
+  }
+
+  fail(key: number, message: string): never {
+    throw new SchemaError(`field ${key}: ${message}`);
+  }
+
+  uint(key: number): number {
+    const v = this.raw(key);
+    if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) this.fail(key, 'expected a non-negative integer');
+    return v;
+  }
+
+  text(key: number, max: number): string {
+    const v = this.raw(key);
+    if (typeof v !== 'string' || v.length === 0 || v.length > max) this.fail(key, `expected 1-${max} characters`);
+    return v;
+  }
+
+  hex(key: number, length: number): string {
+    return this.bytesToHex(key, this.raw(key), length);
+  }
+
+  code<T extends string>(key: number, codes: Record<T, number>): T {
+    const v = this.raw(key);
+    for (const name in codes) if (codes[name] === v) return name;
+    return this.fail(key, 'unknown code');
+  }
+
+  /** Absent means false; the only value allowed on the wire is `true`. */
+  flag(key: number): boolean {
+    const v = this.raw(key);
+    if (v !== undefined && v !== true) this.fail(key, 'expected true or absent');
+    return v === true;
+  }
+
+  idList(key: number): EventId[] {
+    const v = this.raw(key);
+    if (!Array.isArray(v) || v.length === 0) this.fail(key, 'expected a non-empty list');
+    const ids = v.map((item) => this.bytesToHex(key, item, 32) as EventId);
+    if (ids.some((id, i) => i > 0 && ids[i - 1]! >= id)) this.fail(key, 'expected sorted, unique ids');
+    return ids;
+  }
+
+  opt<N extends string, T>(name: N, key: number, read: () => T): { [P in N]?: T } {
+    return (this.map.has(key) ? { [name]: read() } : {}) as { [P in N]?: T };
+  }
+
+  done(): void {
+    for (const key of this.map.keys()) {
+      if (!this.seen.has(key)) throw new SchemaError(`unexpected field ${String(key)}`);
+    }
+  }
+
+  private bytesToHex(key: number, v: unknown, length: number): string {
+    if (!(v instanceof Uint8Array) || v.length !== length) this.fail(key, `expected ${length} bytes`);
+    return bytesToHex(v);
+  }
+}
+
+function bytes(hex: string): Uint8Array {
+  try {
+    return hexToBytes(hex);
+  } catch (cause) {
+    throw new SchemaError('invalid hex', { cause });
+  }
+}

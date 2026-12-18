@@ -1,0 +1,126 @@
+import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
+import type {
+  EventId,
+  Listing,
+  OwnerReclaim,
+  PublicKey,
+  SignedEvent,
+  ToolCreated,
+  ToolUpdated,
+  TransferAccept,
+  TransferOffer,
+} from './events';
+import type { Identity } from './identity';
+import type { BranchState, RejectReason, ToolView } from './reducer';
+import { validateOffer } from './rules';
+import { signEvent } from './sign';
+
+export type AuthoringErrorCode = RejectReason | 'tool-forked' | 'offer-not-pending' | 'offer-not-for-you';
+
+/** Thrown instead of signing an event that this device already knows would be rejected or cause a fork. */
+export class AuthoringError extends Error {
+  constructor(readonly code: AuthoringErrorCode) {
+    super(code);
+  }
+}
+
+export interface ToolDetails {
+  name: string;
+  category?: string;
+  notes?: string;
+  photo?: string;
+}
+
+export function createTool(
+  identity: Identity,
+  details: ToolDetails,
+  opts: { now: number; nonce?: Uint8Array },
+): SignedEvent<ToolCreated> {
+  const event: ToolCreated = {
+    ...details,
+    type: 'tool.created',
+    author: identity.publicKey,
+    ts: opts.now,
+    nonce: bytesToHex(opts.nonce ?? randomBytes(16)),
+  };
+  return signEvent(event, identity.secretKey);
+}
+
+/**
+ * Owner-only. `details` replaces the current ones in full; omit an optional
+ * field to clear it. The listing is kept unless given.
+ */
+export function updateTool(
+  identity: Identity,
+  view: ToolView,
+  details: ToolDetails & { listing?: Listing },
+  now: number,
+): SignedEvent<ToolUpdated> {
+  if (identity.publicKey !== view.owner) throw new AuthoringError('update-not-owner');
+  const event: ToolUpdated = {
+    listing: view.listing,
+    ...details,
+    type: 'tool.updated',
+    author: identity.publicKey,
+    tool: view.tool,
+    ts: now,
+    rev: view.rev + 1,
+  };
+  return signEvent(event, identity.secretKey);
+}
+
+export function offerTransfer(
+  identity: Identity,
+  view: ToolView,
+  params: { to: PublicKey; due?: number; allowReshare?: boolean },
+  now: number,
+): SignedEvent<TransferOffer> {
+  const current = unforked(view);
+  const event: TransferOffer = {
+    type: 'transfer.offer',
+    author: identity.publicKey,
+    tool: view.tool,
+    prev: current.head,
+    ts: now,
+    to: params.to,
+    allowReshare: params.allowReshare ?? false,
+    ...(params.due !== undefined ? { due: params.due } : {}),
+  };
+  const reason = validateOffer(current, view.owner, event);
+  if (reason) throw new AuthoringError(reason);
+  return signEvent(event, identity.secretKey);
+}
+
+/** Countersigns an offer. Refuses offers that are no longer pending, since accepting one would fork the tool. */
+export function acceptTransfer(identity: Identity, view: ToolView, offer: EventId): SignedEvent<TransferAccept> {
+  const pending = unforked(view).pendingOffers.find((o) => o.id === offer);
+  if (!pending) throw new AuthoringError('offer-not-pending');
+  if (pending.to !== identity.publicKey) throw new AuthoringError('offer-not-for-you');
+  const event: TransferAccept = { type: 'transfer.accept', author: identity.publicKey, tool: view.tool, prev: offer };
+  return signEvent(event, identity.secretKey);
+}
+
+/** Owner-only. Names every current head, so it also resolves a fork. */
+export function reclaimTool(
+  identity: Identity,
+  view: ToolView,
+  params: { outcome: OwnerReclaim['outcome']; note?: string },
+  now: number,
+): SignedEvent<OwnerReclaim> {
+  if (identity.publicKey !== view.owner) throw new AuthoringError('reclaim-not-owner');
+  const event: OwnerReclaim = {
+    type: 'owner.reclaim',
+    author: identity.publicKey,
+    tool: view.tool,
+    prev: view.branches.map((b) => b.head),
+    ts: now,
+    outcome: params.outcome,
+    ...(params.note !== undefined ? { note: params.note } : {}),
+  };
+  return signEvent(event, identity.secretKey);
+}
+
+function unforked(view: ToolView): BranchState {
+  if (!view.current) throw new AuthoringError('tool-forked');
+  return view.current;
+}

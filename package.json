@@ -1,0 +1,24 @@
+{
+  "name": "toolloop",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "core",
+    "storage",
+    "app"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "npm run dev -w app",
+    "build": "npm run build -w app",
+    "preview": "npm run preview -w app",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "coverage": "npm run coverage --workspaces --if-present"
+  },
+  "overrides": {
+    "vite": "8.4.1"
+  }
+}
