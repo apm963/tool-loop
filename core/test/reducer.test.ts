@@ -541,9 +541,9 @@ describe('history', () => {
 
     expect(w.view(tool).history).toMatchObject([
       { kind: 'created', id: tool, by: alice.publicKey },
-      { kind: 'transfer', id: loan.id, from: alice.publicKey, to: bob.publicKey, due: 50, isReturn: false },
-      { kind: 'transfer', id: sub.id, from: bob.publicKey, to: carol.publicKey, isReturn: false },
-      { kind: 'transfer', id: back.id, from: carol.publicKey, to: bob.publicKey, isReturn: true },
+      { kind: 'transfer', id: loan.id, from: alice.publicKey, to: bob.publicKey, due: 50, isReturn: false, onward: false },
+      { kind: 'transfer', id: sub.id, from: bob.publicKey, to: carol.publicKey, isReturn: false, onward: true },
+      { kind: 'transfer', id: back.id, from: carol.publicKey, to: bob.publicKey, isReturn: true, onward: false },
       { kind: 'reclaim', id: lost.id, by: alice.publicKey, outcome: 'lost', settledDispute: false },
       { kind: 'reclaim', id: found.id, outcome: 'returned', settledDispute: false },
     ]);

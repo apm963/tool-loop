@@ -13,6 +13,7 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
   const [busy, setBusy] = createSignal(false);
   const [to, setTo] = createSignal<string>(props.lendTo ?? '');
   const [due, setDue] = createSignal('');
+  const [allowReshare, setAllowReshare] = createSignal(false);
 
   const tool = () => props.session.tool(props.tool);
   const me = () => props.session.profile()?.publicKey;
@@ -34,14 +35,23 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
     setBusy(false);
   };
 
+  /** The person picked in the form, defaulting to the first on the list. */
+  const chosen = () => recipients().find((r) => r.person.publicKey === to()) ?? recipients()[0];
+  /** Whether any recipient would be a new loan rather than a return. */
+  const canLendOn = () => recipients().some((r) => !r.isReturn);
+
   const handOver = (event: SubmitEvent) => {
     event.preventDefault();
-    const receiver = (to() || recipients()[0]?.publicKey) as PublicKey | undefined;
+    const receiver = chosen();
     if (!receiver) return;
     void run(async () => {
-      const dueAt = mine() ? endOfDay(due()) : undefined;
-      const message = await props.session.offer(props.tool, receiver, dueAt === undefined ? {} : { due: dueAt });
-      setMode({ name: 'share', message, to: props.session.person(receiver).name });
+      // A return has no terms; a loan may have a due date, and the owner decides about lending on.
+      const dueAt = receiver.isReturn ? undefined : endOfDay(due());
+      const message = await props.session.offer(props.tool, receiver.person.publicKey, {
+        ...(dueAt === undefined ? {} : { due: dueAt }),
+        ...(mine() && allowReshare() ? { allowReshare: true } : {}),
+      });
+      setMode({ name: 'share', message, to: receiver.person.name });
     });
   };
 
@@ -63,7 +73,7 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
           </Match>
 
           <Match when={mode().name === 'hand-over'}>
-            <h1>{mine() ? 'Lend' : 'Return'} {view().name}</h1>
+            <h1>{mine() ? 'Lend' : canLendOn() ? 'Return or lend on' : 'Return'} {view().name}</h1>
             <Show
               when={recipients().length > 0}
               fallback={
@@ -83,22 +93,42 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
             >
               <form onSubmit={handOver}>
                 <label>
-                  {mine() ? 'Lend to' : 'Give back to'}
+                  {mine() ? 'Lend to' : 'Hand to'}
                   <select name="to" onChange={(e) => setTo(e.currentTarget.value)}>
                     <For each={recipients()}>
-                      {(person) => (
-                        <option value={person.publicKey} selected={person.publicKey === to()}>
-                          {person.name}
+                      {(r) => (
+                        <option value={r.person.publicKey} selected={r.person.publicKey === chosen()?.person.publicKey}>
+                          {mine() ? r.person.name : `${r.person.name} (${r.isReturn ? 'return' : 'lend on'})`}
                         </option>
                       )}
                     </For>
                   </select>
                 </label>
-                <Show when={mine()}>
+                <Show when={chosen() && !chosen()!.isReturn}>
                   <label>
                     Due back <span class="optional">optional</span>
                     <input type="date" name="due" value={due()} onInput={(e) => setDue(e.currentTarget.value)} />
                   </label>
+                </Show>
+                <Show when={mine()}>
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      name="allowReshare"
+                      checked={allowReshare()}
+                      onChange={(e) => setAllowReshare(e.currentTarget.checked)}
+                    />
+                    <span>
+                      They may lend it on to others
+                      <span class="optional"> You will still see who has it, once that reaches you.</span>
+                    </span>
+                  </label>
+                </Show>
+                <Show when={!mine() && chosen() && !chosen()!.isReturn}>
+                  <p class="muted">
+                    {props.session.person(view().owner).name} allowed this tool to be lent on. You stay responsible to
+                    whoever lent it to you.
+                  </p>
                 </Show>
                 <Show when={error()}>
                   <p class="error" role="alert">
@@ -159,6 +189,22 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
             <Show when={!mine()}>
               <p>Belongs to {props.session.person(view().owner).name}.</p>
             </Show>
+            <Show when={view().status === 'onLoan' && view().current}>
+              {(current) => (
+                <>
+                  <Show when={current().loans.length > 1}>
+                    <p class="chain">
+                      {[view().owner, ...current().loans.map((l) => l.holder)]
+                        .map((p) => (props.session.person(p).isMe ? 'You' : props.session.person(p).name))
+                        .join(' → ')}
+                    </p>
+                  </Show>
+                  <p class="muted">
+                    {current().allowReshare ? 'May be lent on to others.' : 'May not be lent on to others.'}
+                  </p>
+                </>
+              )}
+            </Show>
 
             <Show when={view().status === 'forked'}>
               <div class="notice">
@@ -215,7 +261,7 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
             <div class="stack">
               <Show when={holding() && view().status !== 'forked'}>
                 <button type="button" class="primary" onClick={() => setMode({ name: 'hand-over' })}>
-                  {mine() ? 'Lend this' : 'Return this'}
+                  {mine() ? 'Lend this' : canLendOn() ? 'Return or lend on' : 'Return this'}
                 </button>
               </Show>
               <Show when={!mine() && !holding() && view().status === 'home' && view().listing === 'listed'}>

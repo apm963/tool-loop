@@ -63,6 +63,7 @@ describe('circleScope', () => {
     const w = new World();
     const aliceProfile = w.add(updateProfile(alice, undefined, 'Alice', 1));
     const carolProfile = w.add(updateProfile(carol, undefined, 'Carol', 1));
+    const daveProfile = w.add(updateProfile(dave, undefined, 'Dave', 1));
     const joinA = w.add(joinCircle(alice, circle, 1));
     const joinB = w.add(joinCircle(bob, circle, 1));
     const drill = w.tool(alice, 'Drill');
@@ -75,10 +76,12 @@ describe('circleScope', () => {
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(expect.arrayContaining([aliceProfile.id, joinA.id, joinB.id, drill, loan.id, rename.id]));
     expect(ids).toContain(loan.event.prev);
-    // Carol holds Alice's drill but is not a member: neither her profile nor her own tools are shared.
-    expect(ids).not.toContain(carolProfile.id);
+    // Carol holds Alice's drill but is not a member. Her name is shared, so Alice's
+    // circle can see who has the drill; her own tools are not.
+    expect(ids).toContain(carolProfile.id);
     expect(ids).not.toContain(carolsSaw);
     expect(ids).not.toContain(elsewhere.id);
+    expect(ids).not.toContain(daveProfile.id);
   });
 
   it('is empty for an unknown circle', () => {

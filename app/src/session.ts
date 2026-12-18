@@ -58,6 +58,11 @@ export interface Person {
   isMe: boolean;
 }
 
+export interface Recipient {
+  person: Person;
+  isReturn: boolean;
+}
+
 export interface CircleView {
   id: CircleId;
   name: string;
@@ -103,8 +108,11 @@ export interface Session {
 
   person(publicKey: PublicKey): Person;
   tool(id: ToolId): ToolView | null;
-  /** Who this user may hand the tool to right now. Empty if they do not hold it. */
-  recipients(tool: ToolView): Person[];
+  /**
+   * Who this user may hand the tool to right now. Empty if they do not hold it.
+   * `isReturn` separates giving it back from lending it (on) to someone new.
+   */
+  recipients(tool: ToolView): Recipient[];
   /** True if any loan of this tool is past its due date. */
   overdue(tool: ToolView): boolean;
 
@@ -142,6 +150,8 @@ const AUTHORING_MESSAGES: Partial<Record<AuthoringErrorCode, string>> = {
   'tool-lost': 'This tool is marked as lost.',
   'tool-forked': 'This tool has conflicting records. Its owner needs to resolve that first.',
   'reshare-not-allowed': 'The owner has not allowed this tool to be lent on.',
+  'due-on-return': 'A return cannot have a due date.',
+  'reshare-flag-not-owner': 'Only the owner can decide whether a tool may be lent on.',
   'offer-not-pending': 'That offer is no longer open.',
   'offer-not-for-you': 'That offer is for someone else.',
 };
@@ -288,12 +298,14 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     recipients(tool) {
       const me = identity?.publicKey;
       if (!me || tool.current?.holder !== me) return [];
-      const reachable = peers();
-      if (tool.owner === me) return [...reachable].map(person).sort(byName);
-      // A borrower can hand it back to the owner or to anyone earlier in the loan chain.
-      const back = new Set<PublicKey>([tool.owner, ...tool.current.loans.map((l) => l.holder)]);
-      back.delete(me);
-      return [...back].filter((p) => reachable.has(p)).map(person);
+      // A borrower can hand it back to the owner or to anyone earlier in the loan
+      // chain, and on to anyone else only if the owner allowed that.
+      const back = new Set<PublicKey>(tool.owner === me ? [] : [tool.owner, ...tool.current.loans.map((l) => l.holder)]);
+      const onward = tool.owner === me || tool.current.allowReshare;
+      return [...peers()]
+        .filter((p) => back.has(p) || onward)
+        .map((p) => ({ person: person(p), isReturn: back.has(p) }))
+        .sort((a, b) => Number(b.isReturn) - Number(a.isReturn) || byName(a.person, b.person));
     },
 
     overdue: (tool) => isOverdue(tool, deps.now()),
@@ -376,7 +388,10 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       const pending = requireTool(tool).current?.pendingOffers.find((o) => o.id === offer);
       if (!pending) throw new Error('That offer is no longer open.');
       const circle = sharedCircle(pending.to);
-      return handshake(circle, { events: [...chainDependencies(log, offer), ...introduction()], focus: offer });
+      // On a sub-loan the receiver may never have met the owner, so send the owner's name too.
+      const owner = log.profile(requireTool(tool).owner);
+      const events = new Set([...chainDependencies(log, offer), ...introduction(), ...(owner ? [owner] : [])]);
+      return handshake(circle, { events: [...events], focus: offer });
     },
 
     async accept(tool, offer) {

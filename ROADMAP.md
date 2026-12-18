@@ -11,9 +11,10 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 4. **Gossip, history, backup.** Diff-based sync in two or three small messages; sync prompts after handovers; overdue badges; per-tool history and an activity feed; encrypted backup, restore and erase; storage limits on incoming records.
 
+5. **Re-share UI.** Owners can allow lending on; borrowers can lend on with a due date; loan chains are shown; sub-loans can cross into circles the owner is not in.
+
 ## Next
 
-5. **Re-share UI.** Sub-loans; the rules are already in core.
 6. **Live sync.** Trystero over WebRTC, optional.
 7. **Capacitor wrappers.**
 

@@ -175,6 +175,12 @@ The app nags until a first backup exists and shows the date of the last one. It 
 
 Restore is only offered on a device with no identity, and the old device has an "Erase this device" action. Nothing technically stops someone restoring on two devices and using both; the UI warns that this creates conflicting records. Erase requires typing a confirmation word.
 
+## 36. Re-share UI (2026-12-18)
+
+The owner's lend form has a "they may lend it on" checkbox. A borrower of such a tool sees "Return or lend on" and picks from one list, each person marked as a return or a lend-on; a due date is offered only for a lend-on. A borrower cannot change whether it may be lent further: that stays the owner's decision for the whole loan.
+
+A sub-loan can go into a circle the owner is not in. The offer carries the owner's name, and a circle's shared scope now includes the names of anyone who appears in its members' tool histories, so the owner sees who has the tool after syncing with the borrower. The outside holder's circle and own tools are not shared. Amends decision 24.
+
 ## Planned, not yet built
 
 Recorded in the approved plan; gets an entry here when implemented: STUN-only live sync.

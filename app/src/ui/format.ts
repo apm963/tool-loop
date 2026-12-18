@@ -19,8 +19,11 @@ export function whereabouts(session: Session, tool: ToolView): string {
   const holder = tool.current?.holder;
   if (tool.status === 'home' || !holder) return 'At home';
   const who = session.person(holder);
-  const due = tool.current?.loans.at(-1)?.due;
-  return `With ${who.isMe ? 'you' : who.name}${due === undefined ? '' : `, due ${formatDate(due)}`}`;
+  const loans = tool.current?.loans ?? [];
+  const due = loans.at(-1)?.due;
+  // On a sub-loan, say whose hands it passed through.
+  const via = loans.slice(0, -1).map((l) => (session.person(l.holder).isMe ? 'you' : session.person(l.holder).name));
+  return `With ${who.isMe ? 'you' : who.name}${via.length ? ` (via ${via.join(', ')})` : ''}${due === undefined ? '' : `, due ${formatDate(due)}`}`;
 }
 
 /** One history entry as a sentence. */
@@ -36,7 +39,7 @@ export function describeEntry(session: Session, entry: HistoryEntry): string {
       const to = session.person(entry.to);
       const target = to.isMe ? 'you' : to.name;
       if (entry.isReturn) return `${name(entry.from)} returned it to ${target}`;
-      return `${name(entry.from)} lent it to ${target}${entry.due === undefined ? '' : `, due ${formatDate(entry.due)}`}`;
+      return `${name(entry.from)} lent it ${entry.onward ? 'on ' : ''}to ${target}${entry.due === undefined ? '' : `, due ${formatDate(entry.due)}`}`;
     }
     case 'reclaim': {
       const what = entry.outcome === 'lost' ? 'marked it as lost' : 'marked it as back';

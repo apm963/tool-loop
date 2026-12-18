@@ -20,9 +20,9 @@ import type { EventLog } from './log';
  * The exchange: A sends its summary. Each side, on receiving a message, takes
  * in its events and then calls `syncReply` with its summary; a null result
  * means both now hold the same and the exchange is over. Two devices normally
- * converge within three messages. It can take one or two more when the
- * exchange itself reveals new members, because that widens what the circle
- * covers.
+ * converge within three messages. It can take a few more when the exchange
+ * itself reveals new members or new people holding members' tools, because
+ * that widens what the circle covers.
  */
 const ENTRY = 8;
 /** Group key for memberships and profiles. A tool whose ID starts with these bytes just shares the group. */

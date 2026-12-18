@@ -189,8 +189,12 @@ describe('circles and lending', () => {
     // Return it.
     button('Ladder').click();
     expect(text()).toContain('Belongs to Alice');
+    expect(text()).toContain('May not be lent on');
     button('Return this').click();
-    expect(field<HTMLSelectElement>('to').selectedOptions[0]?.textContent).toBe('Alice');
+    expect(field<HTMLSelectElement>('to').selectedOptions[0]?.textContent).toBe('Alice (return)');
+    // A return has no terms to set.
+    expect(document.querySelector('[name="due"]')).toBeNull();
+    expect(document.querySelector('[name="allowReshare"]')).toBeNull();
     submit();
     await seen('Ask Alice to scan this');
     expect(document.querySelector('.qr svg')).toBeTruthy();
@@ -303,6 +307,55 @@ describe('circles and lending', () => {
     await mount(store);
     expect(text()).toContain('Drill');
     expect(text()).not.toContain('Create my identity');
+  });
+
+  it('lets the owner allow lending on, and the borrower then lend on with a due date', async () => {
+    const alice = await friend('Alice');
+    const carol = await friend('Carol');
+    const { session: me } = await mount();
+    await onboard('Bob');
+    const circle = await me.createCircle('Elm Street');
+    for (const other of [alice, carol]) {
+      const invite = await other.receive(me.inviteMessage(circle));
+      if (invite.kind !== 'invite') throw new Error('expected invite');
+      await other.join(invite.invite);
+      await me.receive(other.syncMessage(circle));
+    }
+
+    // As owner: the checkbox is offered.
+    await me.addTool({ name: 'Saw' });
+    button('Saw').click();
+    button('Lend this').click();
+    const box = field('allowReshare');
+    expect(box.checked).toBe(false);
+    box.checked = true;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    submit();
+    await seen('scan this');
+    expect(me.tools()[0]?.current?.pendingOffers[0]).toMatchObject({ allowReshare: true });
+
+    // As borrower of a tool that may be lent on.
+    await alice.addTool({ name: 'Ladder' });
+    const ladder = alice.tools()[0]!.tool;
+    const reply = await alice.receive(me.syncMessage(circle));
+    if (reply.kind !== 'synced' || !reply.reply) throw new Error('expected reply');
+    await pasteLink(await alice.offer(ladder, me.profile()!.publicKey, { allowReshare: true }));
+    await seen('You may lend it on to others');
+    button('Accept').click();
+    await seen('Accepted');
+    button('Done').click();
+    button('Ladder').click();
+    expect(text()).toContain('May be lent on');
+    button('Return or lend on').click();
+    const options = [...field<HTMLSelectElement>('to').options].map((o) => o.textContent);
+    expect(options).toEqual(['Alice (return)', 'Carol (lend on)']);
+    expect(document.querySelector('[name="due"]')).toBeNull();
+    choose('to', carol.profile()!.publicKey);
+    expect(document.querySelector('[name="due"]')).not.toBeNull();
+    expect(document.querySelector('[name="allowReshare"]')).toBeNull();
+    expect(text()).toContain('Alice allowed this tool to be lent on');
+    submit();
+    await seen('Ask Carol to scan this');
   });
 
   it('explains a code it cannot use', async () => {

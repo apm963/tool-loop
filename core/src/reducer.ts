@@ -62,6 +62,8 @@ export type HistoryEntry =
       due?: number;
       /** True when the tool went back towards its owner rather than further out. */
       isReturn: boolean;
+      /** True for a sub-loan: lent on by a borrower rather than by the owner. */
+      onward: boolean;
     }
   | {
       kind: 'reclaim';
@@ -186,6 +188,7 @@ export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolEvent>
           from: entry.offer.author,
           to: entry.offer.to,
           isReturn: isReturn(entry.base, owner, entry.offer.to),
+          onward: entry.offer.author !== owner && !isReturn(entry.base, owner, entry.offer.to),
           ...(entry.offer.due !== undefined ? { due: entry.offer.due } : {}),
         });
         entry.accepted = true;

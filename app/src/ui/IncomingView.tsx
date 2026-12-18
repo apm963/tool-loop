@@ -104,6 +104,13 @@ export function IncomingView(props: {
                     )}
                   </Show>
                   <Show when={incoming().offer.due}>{(due) => <p>Due back by {formatDate(due())}.</p>}</Show>
+                  <Show when={incoming().tool.owner !== props.session.profile()?.publicKey}>
+                    <p>
+                      {incoming().offer.allowReshare || incoming().tool.current?.allowReshare
+                        ? 'You may lend it on to others.'
+                        : 'You may not lend it on to others.'}
+                    </p>
+                  </Show>
                   <p>Accepting records that you now have it.</p>
                   <div class="actions">
                     <button type="button" onClick={() => props.onDone()}>

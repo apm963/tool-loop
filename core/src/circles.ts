@@ -25,16 +25,24 @@ export function circleIdOf(key: Uint8Array): CircleId {
  *
  * A tool is shared by ownership, not by who holds it: a tool sub-lent into a
  * circle its owner is not in does not become visible to that circle.
+ *
+ * Names travel with the tools: if a member's tool has been lent on to someone
+ * outside the circle, that person's name is included so the owner can see who
+ * has it.
  */
 export function circleScope(log: EventLog, circle: CircleId): SignedEvent[] {
   const members = new Set(log.members(circle));
   const events: SignedEvent[] = [...log.joinEvents(circle)];
-  for (const member of members) {
-    const profile = log.profile(member);
-    if (profile) events.push(profile);
-  }
+  const named = new Set(members);
   for (const view of log.views()) {
-    if (members.has(view.owner)) events.push(...log.eventsOf(view.tool));
+    if (!members.has(view.owner)) continue;
+    const toolEvents = log.eventsOf(view.tool);
+    events.push(...toolEvents);
+    for (const e of toolEvents) named.add(e.event.author);
+  }
+  for (const person of named) {
+    const profile = log.profile(person);
+    if (profile) events.push(profile);
   }
   return events;
 }

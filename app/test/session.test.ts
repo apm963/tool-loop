@@ -1,4 +1,4 @@
-import { createTool, generateIdentity, type CircleId } from '@toolloop/core';
+import { createTool, generateIdentity, type CircleId, type ToolId } from '@toolloop/core';
 import { MemoryStore, type Persistence, type Store } from '@toolloop/storage';
 import { frameCount } from '@toolloop/transport';
 import { describe, expect, it } from 'vitest';
@@ -261,7 +261,7 @@ describe('lending between two devices', () => {
     const { alice, bob, drill } = await setup();
     const bobKey = bob.profile()!.publicKey;
     const aliceKey = alice.profile()!.publicKey;
-    expect(names(alice.recipients(alice.tool(drill)!))).toEqual(['Bob']);
+    expect(alice.recipients(alice.tool(drill)!)).toMatchObject([{ person: { name: 'Bob' }, isReturn: false }]);
 
     // 1. Alice offers. Nothing has moved yet.
     const offerMessage = await alice.offer(drill, bobKey, { due: 9_999_999 });
@@ -284,7 +284,9 @@ describe('lending between two devices', () => {
     expect(alice.recipients(alice.tool(drill)!)).toEqual([]);
 
     // Return: the same in the other direction.
-    expect(names(bob.recipients(bob.tool(drill)!))).toEqual(['Alice']);
+    // Not allowed to lend on, so the only option is to give it back.
+    expect(bob.recipients(bob.tool(drill)!)).toMatchObject([{ person: { name: 'Alice' }, isReturn: true }]);
+    expect(bob.recipients(bob.tool(drill)!)).toHaveLength(1);
     const returnOffer = expectKind(await alice.receive(await bob.offer(drill, aliceKey)), 'offer');
     const returned = expectKind(await bob.receive(await alice.accept(drill, returnOffer.offer.id)), 'transferred');
     expect(returned.holder?.name).toBe('Alice');
@@ -524,5 +526,79 @@ describe('backup, restore and erase', () => {
     expect(after.profile()).toBeNull();
     expect(after.tools()).toEqual([]);
     expect(after.circles()).toEqual([]);
+  });
+});
+
+describe('lending on', () => {
+  /** Alice and Bob share one circle; Bob and Carol share another that Alice is not in. */
+  async function setup() {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    const carol = await device('Carol');
+    await alice.addTool({ name: 'Drill' });
+    const elm = await pair(alice, bob, 'Elm Street');
+    const club = await pair(bob, carol, 'Climbing club');
+    const drill = alice.tools()[0]!.tool;
+    const key = (s: Session) => s.profile()!.publicKey;
+    return { alice, bob, carol, elm, club, drill, key };
+  }
+
+  async function lend(from: Session, to: Session, tool: ToolId, terms: { due?: number; allowReshare?: boolean } = {}) {
+    const offer = expectKind(await to.receive(await from.offer(tool, to.profile()!.publicKey, terms)), 'offer');
+    expectKind(await from.receive(await to.accept(tool, offer.offer.id)), 'transferred');
+    return offer;
+  }
+
+  it('lets a borrower lend on only when the owner allowed it', async () => {
+    const { alice, bob, carol, drill, key } = await setup();
+    await lend(alice, bob, drill);
+    expect(bob.recipients(bob.tool(drill)!).map((r) => r.person.name)).toEqual(['Alice']);
+    await expect(bob.offer(drill, key(carol))).rejects.toThrow(/not allowed this tool to be lent on/);
+
+    await lend(bob, alice, drill);
+    await lend(alice, bob, drill, { allowReshare: true });
+    expect(bob.recipients(bob.tool(drill)!)).toMatchObject([
+      { person: { name: 'Alice' }, isReturn: true },
+      { person: { name: 'Carol' }, isReturn: false },
+    ]);
+  });
+
+  it('carries a sub-loan into a circle the owner is not in, and back out again', async () => {
+    const { alice, bob, carol, elm, drill, key } = await setup();
+    await lend(alice, bob, drill, { allowReshare: true });
+
+    // Carol has never heard of Alice or the drill; the offer brings what she needs.
+    const offer = await lend(bob, carol, drill, { due: clock + 500_000 });
+    expect(offer).toMatchObject({ from: { name: 'Bob' }, tool: { name: 'Drill' } });
+    expect(carol.person(offer.tool.owner).name).toBe('Alice');
+    expect(carol.borrowed().map((t) => t.name)).toEqual(['Drill']);
+    // She can pass it back to Bob, or on to others she knows, but cannot reach Alice directly.
+    expect(carol.recipients(carol.tool(drill)!).map((r) => [r.person.name, r.isReturn])).toEqual([['Bob', true]]);
+
+    // Alice finds out, with Carol's name, the next time she syncs with Bob.
+    expect(alice.tool(drill)?.current?.holder).toBe(key(bob));
+    await sync(alice, bob, elm);
+    expect(alice.tool(drill)?.current?.holder).toBe(key(carol));
+    expect(alice.person(key(carol)).name).toBe('Carol');
+    expect(alice.tool(drill)?.current?.loans.map((l) => alice.person(l.holder).name)).toEqual(['Bob', 'Carol']);
+    // But Carol's own circle and tools stay private.
+    expect(alice.circles()).toHaveLength(1);
+
+    await lend(carol, bob, drill);
+    await lend(bob, alice, drill);
+    expect(alice.tool(drill)).toMatchObject({ status: 'home', rejected: [] });
+    expect(alice.tool(drill)?.history.map((h) => (h.kind === 'transfer' ? [h.isReturn, h.onward] : h.kind))).toEqual([
+      'created',
+      [false, false],
+      [false, true],
+      [true, false],
+      [true, false],
+    ]);
+  });
+
+  it('refuses a due date on a return', async () => {
+    const { alice, bob, drill, key } = await setup();
+    await lend(alice, bob, drill);
+    await expect(bob.offer(drill, key(alice), { due: 5 })).rejects.toThrow(/cannot have a due date/);
   });
 });
