@@ -17,7 +17,13 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 ## Next
 
-7. **Capacitor wrappers.**
+7. **Capacitor wrappers.** Not started. Blocked on:
+   - A machine that can build them: this one has no Xcode (command line tools only) and no Java runtime, so neither the iOS nor the Android project could be built or run.
+   - The application ID (for example `com.example.toolloop`), which is awkward to change after a store release.
+   - The final web address, which iOS Universal Links and Android App Links need so that `https://…#tl=` links open the installed app.
+   - An Apple developer team for signing.
+
+   Known work once unblocked: share and save through native plugins (Android's WebView has no Web Share), camera permission strings, skipping the service worker inside the wrapper, and re-checking storage persistence and WebRTC in both WebViews.
 
 ## Not scheduled
 
