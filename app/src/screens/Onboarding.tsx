@@ -2,59 +2,120 @@ import { createSignal, Show } from 'solid-js';
 import { MAX_DISPLAY_NAME, type Session } from '../session';
 
 export function Onboarding(props: { session: Session; onCreated?(): void }) {
+  const [restoring, setRestoring] = createSignal(false);
   const [name, setName] = createSignal('');
+  const [passphrase, setPassphrase] = createSignal('');
+  const [file, setFile] = createSignal<File>();
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
 
-  const submit = async (event: SubmitEvent) => {
+  const run = async (event: SubmitEvent, action: () => Promise<void>) => {
     event.preventDefault();
     setBusy(true);
     setError('');
     try {
-      await props.session.createIdentity(name());
-      props.onCreated?.();
+      await action();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
   };
 
+  const create = (event: SubmitEvent) =>
+    run(event, async () => {
+      await props.session.createIdentity(name());
+      props.onCreated?.();
+    });
+
+  const restore = (event: SubmitEvent) =>
+    run(event, async () => {
+      const chosen = file();
+      if (!chosen) throw new Error('Choose your backup file.');
+      await props.session.restore(new Uint8Array(await chosen.arrayBuffer()), passphrase());
+    });
+
   return (
     <main class="page">
       <h1>ToolLoop</h1>
       <p>Keep track of who has borrowed whose tools, with no accounts and no servers.</p>
 
-      <form onSubmit={submit}>
-        <label>
-          Your name, as friends will see it
-          <input
-            name="displayName"
-            value={name()}
-            onInput={(e) => setName(e.currentTarget.value)}
-            maxLength={MAX_DISPLAY_NAME}
-            autocomplete="given-name"
-            required
-          />
-        </label>
+      <Show
+        when={!restoring()}
+        fallback={
+          <form onSubmit={restore}>
+            <label>
+              Backup file
+              <input type="file" name="backupFile" onChange={(e) => setFile(e.currentTarget.files?.[0])} required />
+            </label>
+            <label>
+              Passphrase
+              <input
+                type="password"
+                name="passphrase"
+                value={passphrase()}
+                onInput={(e) => setPassphrase(e.currentTarget.value)}
+                autocomplete="current-password"
+                required
+              />
+            </label>
+            <div class="notice">
+              <strong>Moving from another device?</strong>
+              <p>
+                After restoring here, erase ToolLoop on the old device. Two devices acting as the same person will
+                create conflicting records.
+              </p>
+            </div>
+            <Show when={error()}>
+              <p class="error" role="alert">
+                {error()}
+              </p>
+            </Show>
+            <div class="actions">
+              <button type="button" onClick={() => setRestoring(false)} disabled={busy()}>
+                Back
+              </button>
+              <button type="submit" class="primary" disabled={busy()}>
+                {busy() ? 'Unlocking…' : 'Restore'}
+              </button>
+            </div>
+          </form>
+        }
+      >
+        <form onSubmit={create}>
+          <label>
+            Your name, as friends will see it
+            <input
+              name="displayName"
+              value={name()}
+              onInput={(e) => setName(e.currentTarget.value)}
+              maxLength={MAX_DISPLAY_NAME}
+              autocomplete="given-name"
+              required
+            />
+          </label>
 
-        <div class="notice">
-          <strong>Your identity lives only on this device.</strong>
-          <p>
-            ToolLoop creates a secret key here and never sends it anywhere. Nobody, including us, can recover it. If
-            you clear this browser's data or lose this device, the identity is gone.
-          </p>
-          <p>Backup files are not built yet, so for now treat this as a trial identity.</p>
-        </div>
+          <div class="notice">
+            <strong>Your identity lives only on this device.</strong>
+            <p>
+              ToolLoop creates a secret key here and never sends it anywhere. Nobody, including us, can recover it. If
+              you clear this browser's data or lose this device, the identity is gone unless you have made a backup
+              file.
+            </p>
+          </div>
 
-        <Show when={error()}>
-          <p class="error" role="alert">
-            {error()}
-          </p>
-        </Show>
-        <button type="submit" class="primary" disabled={busy()}>
-          Create my identity
-        </button>
-      </form>
+          <Show when={error()}>
+            <p class="error" role="alert">
+              {error()}
+            </p>
+          </Show>
+          <button type="submit" class="primary" disabled={busy()}>
+            Create my identity
+          </button>
+          <button type="button" onClick={() => setRestoring(true)}>
+            I have a backup file
+          </button>
+        </form>
+      </Show>
     </main>
   );
 }

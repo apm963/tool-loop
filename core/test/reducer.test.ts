@@ -526,3 +526,43 @@ describe('tool updates', () => {
     expect(log.view(tool)?.name).toBe('Renamed');
   });
 });
+
+describe('history', () => {
+  it('tells the story of a tool in chain order', () => {
+    const w = new World();
+    const tool = w.tool(alice);
+    const loan = w.lend(alice, tool, bob, { allowReshare: true, due: 50 });
+    const sub = w.lend(bob, tool, carol);
+    const back = w.lend(carol, tool, bob);
+    const lost = w.reclaim(alice, tool, 'lost');
+    const found = w.reclaim(alice, tool, 'returned');
+    w.offer(alice, tool, dave); // an unaccepted offer is not history
+    w.offer(dave, tool, bob); // nor is a rejected one
+
+    expect(w.view(tool).history).toMatchObject([
+      { kind: 'created', id: tool, by: alice.publicKey },
+      { kind: 'transfer', id: loan.id, from: alice.publicKey, to: bob.publicKey, due: 50, isReturn: false },
+      { kind: 'transfer', id: sub.id, from: bob.publicKey, to: carol.publicKey, isReturn: false },
+      { kind: 'transfer', id: back.id, from: carol.publicKey, to: bob.publicKey, isReturn: true },
+      { kind: 'reclaim', id: lost.id, by: alice.publicKey, outcome: 'lost', settledDispute: false },
+      { kind: 'reclaim', id: found.id, outcome: 'returned', settledDispute: false },
+    ]);
+    expect(w.view(tool).history).toHaveLength(6);
+    expect('due' in w.view(tool).history[2]!).toBe(false);
+  });
+
+  it('uses the offer time for a transfer and marks a reclaim that settles a dispute', () => {
+    const w = new World();
+    const tool = w.tool(alice);
+    const toBob = w.offer(alice, tool, bob);
+    const toCarol = w.offer(alice, tool, carol);
+    const a = w.accept(bob, tool, toBob.id);
+    w.accept(carol, tool, toCarol.id);
+    const settle = w.reclaim(alice, tool, 'returned');
+    const history = w.view(tool).history;
+    expect(history.find((h) => h.id === a.id)?.at).toBe(toBob.event.ts);
+    expect(history.at(-1)).toMatchObject({ id: settle.id, settledDispute: true });
+    // Both branches appear, before the reclaim that merges them.
+    expect(history.filter((h) => h.kind === 'transfer')).toHaveLength(2);
+  });
+});

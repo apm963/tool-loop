@@ -1,9 +1,9 @@
 import {
   acceptTransfer,
+  admit,
   AuthoringError,
   chainDependencies,
   circleIdOf,
-  circleScope,
   createTool,
   decodeMessage,
   encodeBundle,
@@ -11,18 +11,22 @@ import {
   fingerprint,
   generateIdentity,
   identityFromSecret,
+  isOverdue,
   joinCircle,
   MAX_DISPLAY_NAME,
   newCircleKey,
   offerTransfer,
   reclaimTool,
   signRequest,
+  summarize,
+  syncReply,
   updateProfile,
   updateTool,
   type AuthoringErrorCode,
   type BorrowRequest,
   type CircleId,
   type EventId,
+  type HistoryEntry,
   type Identity,
   type Invite,
   type Listing,
@@ -34,7 +38,16 @@ import {
   type ToolId,
   type ToolView,
 } from '@toolloop/core';
-import { openLog, type Persistence, type Store, type StoredCircle } from '@toolloop/storage';
+import {
+  exportBackup,
+  openLog,
+  readBackup,
+  restoreBackup,
+  type Persistence,
+  type Store,
+  type StoredCircle,
+} from '@toolloop/storage';
+import { frameCount } from '@toolloop/transport';
 import { createSignal, type Accessor } from 'solid-js';
 
 export interface Person {
@@ -55,15 +68,19 @@ export interface CircleView {
 export type Incoming =
   | { kind: 'invite'; invite: Invite; from: string[]; alreadyMember: boolean }
   | { kind: 'offer'; tool: ToolView; offer: PendingOffer; from: Person }
-  | { kind: 'transferred'; tool: ToolView; holder: Person | null }
+  /** `reply`, when present, is a sync message to show back: the sender is missing things we have. */
+  | { kind: 'transferred'; tool: ToolView; holder: Person | null; reply: Uint8Array | null }
   | { kind: 'request'; tool: ToolView | null; from: Person; request: BorrowRequest }
-  | { kind: 'synced'; circle: CircleView; added: number }
+  /** `refused` counts records turned away for exceeding storage limits. */
+  | { kind: 'synced'; circle: CircleView; added: number; refused: number; reply: Uint8Array | null }
   | { kind: 'error'; message: string };
 
 export interface SessionDeps {
   now(): number;
   checkPersistence(): Promise<Persistence>;
   requestPersistence(): Promise<Persistence>;
+  /** Starts the app again from storage, after a restore or an erase replaced what is in it. */
+  restart(): void;
 }
 
 /** Everything the UI can read or do. State is derived from the event log; the accessors are a view of it. */
@@ -77,6 +94,10 @@ export interface Session {
   catalog: Accessor<{ owner: Person; tools: ToolView[] }[]>;
   circles: Accessor<CircleView[]>;
   persistence: Accessor<Persistence>;
+  /** When a backup was last exported from this device, or null if never. */
+  lastBackup: Accessor<number | null>;
+  /** What has happened recently to any tool this user can see, newest first. */
+  activity: Accessor<{ tool: ToolView; entry: HistoryEntry }[]>;
   /** Stored events that failed verification on load and were ignored. */
   skippedEvents: number;
 
@@ -84,6 +105,8 @@ export interface Session {
   tool(id: ToolId): ToolView | null;
   /** Who this user may hand the tool to right now. Empty if they do not hold it. */
   recipients(tool: ToolView): Person[];
+  /** True if any loan of this tool is past its due date. */
+  overdue(tool: ToolView): boolean;
 
   createIdentity(displayName: string): Promise<void>;
   addTool(details: ToolDetails): Promise<void>;
@@ -101,6 +124,13 @@ export interface Session {
   accept(tool: ToolId, offer: EventId): Promise<Uint8Array>;
   requestMessage(tool: ToolId, note: string): Uint8Array;
 
+  /** Everything on this device, encrypted with the passphrase, as a file to keep somewhere safe. */
+  backup(passphrase: string): Promise<Uint8Array>;
+  /** Replaces this (empty) device's contents with a backup, then restarts. */
+  restore(file: Uint8Array, passphrase: string): Promise<void>;
+  /** Deletes the identity and everything else from this device, then restarts. */
+  erase(): Promise<void>;
+
   /** Takes in message bytes from any transport. Never rejects for bad input; reports it instead. */
   receive(message: Uint8Array): Promise<Incoming>;
 }
@@ -117,11 +147,12 @@ const AUTHORING_MESSAGES: Partial<Record<AuthoringErrorCode, string>> = {
 };
 
 export async function openSession(store: Store, deps: SessionDeps): Promise<Session> {
-  const [{ log, skipped }, stored, storedCircles, initialPersistence] = await Promise.all([
+  const [{ log, skipped }, stored, storedCircles, initialPersistence, initialBackup] = await Promise.all([
     openLog(store),
     store.loadIdentity(),
     store.loadCircles(),
     deps.checkPersistence(),
+    store.lastBackupAt(),
   ]);
 
   let identity: Identity | null = stored ? identityFromSecret(stored.secretKey) : null;
@@ -130,6 +161,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
   // One counter stands for "the log or circles changed"; every accessor reads it.
   const [version, setVersion] = createSignal(0);
   const [persistence, setPersistence] = createSignal(initialPersistence);
+  const [lastBackup, setLastBackup] = createSignal(initialBackup);
   const derived = <T>(compute: () => T): Accessor<T> => () => (version(), compute());
   const changed = () => setVersion((v) => v + 1);
 
@@ -237,6 +269,17 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     }),
     circles: derived(() => myCircles().map(circleView)),
     persistence,
+    lastBackup,
+    activity: derived(() => {
+      const me = identity?.publicKey;
+      const visible = peers();
+      return log
+        .views()
+        .filter((v) => v.owner === me || visible.has(v.owner) || v.current?.holder === me)
+        .flatMap((tool) => tool.history.map((entry) => ({ tool, entry })))
+        .sort((a, b) => b.entry.at - a.entry.at || (a.entry.id < b.entry.id ? 1 : -1))
+        .slice(0, 50);
+    }),
     skippedEvents: skipped,
 
     person: (publicKey) => (version(), person(publicKey)),
@@ -252,6 +295,8 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       back.delete(me);
       return [...back].filter((p) => reachable.has(p)).map(person);
     },
+
+    overdue: (tool) => isOverdue(tool, deps.now()),
 
     async createIdentity(displayName) {
       // Started before any await: some browsers only grant this during the user's click.
@@ -314,7 +359,8 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     },
 
     syncMessage(id) {
-      return encodeBundle(requireCircle(id).key, { events: circleScope(log, id) });
+      // Opens an exchange: says what we hold, and who we are in case they stop after one scan.
+      return encodeBundle(requireCircle(id).key, { events: introduction(id), summary: summarize(log, id) });
     },
 
     async offer(tool, to, terms = {}) {
@@ -330,10 +376,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       const pending = requireTool(tool).current?.pendingOffers.find((o) => o.id === offer);
       if (!pending) throw new Error('That offer is no longer open.');
       const circle = sharedCircle(pending.to);
-      return encodeBundle(circle.key, {
-        events: [...chainDependencies(log, offer), ...introduction()],
-        focus: offer,
-      });
+      return handshake(circle, { events: [...chainDependencies(log, offer), ...introduction()], focus: offer });
     },
 
     async accept(tool, offer) {
@@ -343,7 +386,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       const signed = authoring(() => acceptTransfer(me, view, offer));
       const circle = sharedCircle(from!);
       await commit(signed);
-      return encodeBundle(circle.key, { events: [signed, ...introduction()], focus: signed.id });
+      return handshake(circle, { events: [signed, ...introduction()], focus: signed.id });
     },
 
     requestMessage(tool, note) {
@@ -354,6 +397,34 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
         events: introduction(),
         request: signRequest(me, { tool, ts: deps.now(), ...(trimmed ? { note: trimmed } : {}) }),
       });
+    },
+
+    async backup(passphrase) {
+      const file = await exportBackup(store, passphrase);
+      const at = deps.now();
+      await store.recordBackup(at);
+      setLastBackup(at);
+      return file;
+    },
+
+    async restore(file, passphrase) {
+      if (identity) throw new Error('This device already has an identity. Erase it before restoring a backup.');
+      const read = await readBackup(file, passphrase);
+      if (!read.ok) {
+        const messages = {
+          'not-a-backup': 'That file is not a ToolLoop backup.',
+          'unsupported-version': 'That backup was made by a newer version of ToolLoop.',
+          'wrong-passphrase': 'That passphrase does not open this backup.',
+        };
+        throw new Error(messages[read.reason]);
+      }
+      await restoreBackup(store, read.data);
+      deps.restart();
+    },
+
+    async erase() {
+      await store.clear();
+      deps.restart();
     },
 
     async receive(bytes) {
@@ -379,8 +450,14 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       }
       if (!identity) return { kind: 'error', message: 'Create your identity first.' };
 
-      const fresh = message.events.filter((e) => !log.has(e.id));
+      const { accepted, refused } = admit(log, message.events);
+      const fresh = accepted.filter((e) => !log.has(e.id));
       if (fresh.length > 0) await commit(...fresh);
+
+      // If they said what they hold, work out whether either of us is behind.
+      const key = requireCircle(message.circle).key;
+      const behind = message.summary ? syncReply(log, message.circle, message.summary) : null;
+      const reply = behind && encodeBundle(key, behind);
 
       if (message.request) {
         return {
@@ -409,7 +486,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
           };
         }
         const offer = view.current?.pendingOffers.find((o) => o.id === focus.id);
-        if (!offer) return { kind: 'transferred', tool: view, holder: holderOf(view) };
+        if (!offer) return { kind: 'transferred', tool: view, holder: holderOf(view), reply };
         return { kind: 'offer', tool: view, offer, from };
       }
       if (focus?.event.type === 'transfer.accept') {
@@ -417,10 +494,20 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
         if (!view || view.rejected.some((r) => r.id === focus.id) || view.orphans.includes(focus.id)) {
           return { kind: 'error', message: 'That confirmation does not match any open offer on this device.' };
         }
-        return { kind: 'transferred', tool: view, holder: holderOf(view) };
+        return { kind: 'transferred', tool: view, holder: holderOf(view), reply };
       }
-      return { kind: 'synced', circle: circleView(requireCircle(message.circle)), added: fresh.length };
+      return { kind: 'synced', circle: circleView(requireCircle(message.circle)), added: fresh.length, refused, reply };
     },
+  };
+
+  /**
+   * A handover message, with our summary riding along when it is free: that
+   * is, when it does not push the message into another QR code.
+   */
+  const handshake = (circle: StoredCircle, bundle: { events: SignedEvent[]; focus: EventId }): Uint8Array => {
+    const plain = encodeBundle(circle.key, bundle);
+    const withSummary = encodeBundle(circle.key, { ...bundle, summary: summarize(log, circle.id) });
+    return frameCount(withSummary) <= frameCount(plain) ? withSummary : plain;
   };
 
   const holderOf = (view: ToolView): Person | null => (view.current?.holder ? person(view.current.holder) : null);

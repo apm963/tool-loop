@@ -9,14 +9,10 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 3. **Circles and the loan handshake.** Create and join circles by invite; catalog of members' tools; loan and return between two devices by QR, link or file; owner reclaim and dispute display; borrow requests; a full (undiffed) circle sync.
 
+4. **Gossip, history, backup.** Diff-based sync in two or three small messages; sync prompts after handovers; overdue badges; per-tool history and an activity feed; encrypted backup, restore and erase; storage limits on incoming records.
+
 ## Next
 
-4. **Gossip, history, backup.**
-   - Heads-based reconciliation on every exchange.
-   - An explicit "sync with this person" action (link, file or multi-frame QR), since a loan QR has too little room to carry a catalog.
-   - Overdue indicators, activity history.
-   - Encrypted backup and restore; move to a new phone.
-   - Per-author limits on stored events.
 5. **Re-share UI.** Sub-loans; the rules are already in core.
 6. **Live sync.** Trystero over WebRTC, optional.
 7. **Capacitor wrappers.**

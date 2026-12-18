@@ -34,7 +34,7 @@ export function atHome(owner: PublicKey): Custody {
 export const LOST: Custody = { status: 'lost', holder: null, loans: [], allowReshare: false };
 
 /** A transfer to the owner or to anyone earlier in the current loan chain is a return. */
-function isReturn(custody: Custody, owner: PublicKey, to: PublicKey): boolean {
+export function isReturn(custody: Custody, owner: PublicKey, to: PublicKey): boolean {
   return to === owner || custody.loans.some((link) => link.holder === to);
 }
 

@@ -1,5 +1,6 @@
 import { COMFORTABLE_FRAMES, FILE_EXTENSION, FILE_TYPE, fitsInLink, toFrames, toLink } from '@toolloop/transport';
 import { createMemo, createSignal, Show } from 'solid-js';
+import { saveFile } from './files';
 import { Qr } from './Qr';
 
 const appUrl = () => location.origin + location.pathname;
@@ -35,22 +36,8 @@ export function Share(props: { message: Uint8Array; hint: string; fileName: stri
   };
 
   const shareFile = async () => {
-    const file = new File([props.message as BlobPart], props.fileName + FILE_EXTENSION, { type: FILE_TYPE });
-    try {
-      if (navigator.canShare?.({ files: [file] })) {
-        await navigator.share({ title: 'ToolLoop', files: [file] });
-        return;
-      }
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') return;
-    }
-    const url = URL.createObjectURL(file);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = file.name;
-    anchor.click();
-    URL.revokeObjectURL(url);
-    setNote('File saved. Send it to them; they open it from the Scan screen.');
+    const outcome = await saveFile(props.message, props.fileName + FILE_EXTENSION, FILE_TYPE);
+    if (outcome === 'saved') setNote('File saved. Send it to them; they open it from the Scan screen.');
   };
 
   return (

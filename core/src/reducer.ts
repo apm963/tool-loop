@@ -9,7 +9,16 @@ import type {
   ToolUpdated,
   TransferOffer,
 } from './events';
-import { applyTransfer, atHome, LOST, validateOffer, type Custody, type LoanLink, type OfferRejection } from './rules';
+import {
+  applyTransfer,
+  atHome,
+  isReturn,
+  LOST,
+  validateOffer,
+  type Custody,
+  type LoanLink,
+  type OfferRejection,
+} from './rules';
 
 export type RejectReason =
   | OfferRejection
@@ -40,6 +49,30 @@ export interface BranchState extends Custody {
   pendingOffers: PendingOffer[];
 }
 
+/** One thing that happened to a tool, for showing its story to people. */
+export type HistoryEntry =
+  | { kind: 'created'; id: EventId; at: number; by: PublicKey }
+  | {
+      kind: 'transfer';
+      id: EventId;
+      /** When the giver made the offer; acceptances carry no time of their own. */
+      at: number;
+      from: PublicKey;
+      to: PublicKey;
+      due?: number;
+      /** True when the tool went back towards its owner rather than further out. */
+      isReturn: boolean;
+    }
+  | {
+      kind: 'reclaim';
+      id: EventId;
+      at: number;
+      by: PublicKey;
+      outcome: 'returned' | 'lost';
+      /** True when this reclaim merged conflicting records. */
+      settledDispute: boolean;
+    };
+
 export interface ToolView {
   tool: ToolId;
   owner: PublicKey;
@@ -56,6 +89,12 @@ export interface ToolView {
   current: BranchState | null;
   /** One entry per head, sorted by head ID. More than one means a fork the owner must resolve. */
   branches: BranchState[];
+  /**
+   * Every applied change of custody, oldest first. Ordered by position in the
+   * chain, not by clock, so it reads the same on every device. On a forked
+   * tool, entries from all branches are interleaved.
+   */
+  history: HistoryEntry[];
   /** Events that can never apply, with the reason. */
   rejected: Rejection[];
   /** Events whose parents have not arrived yet. */
@@ -113,6 +152,9 @@ export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolEvent>
   const superseded = new Set<EventId>();
 
   const doomedReclaims: { id: EventId; prev: EventId[] }[] = [];
+  /** Distance from tool.created along the longest path; gives history a stable order. */
+  const depth = new Map<EventId, number>([[tool, 0]]);
+  const history: HistoryEntry[] = [{ kind: 'created', id: tool, at: created.ts, by: owner }];
 
   /** Tries to settle one event whose parent has just been settled. Returns false if it must wait. */
   const settle = ({ id, event }: SignedEvent<ChainEvent>): boolean => {
@@ -136,6 +178,16 @@ export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolEvent>
         if (!entry) return reject('accept-prev-not-offer');
         if (event.author !== entry.offer.to) return reject('accept-wrong-author');
         custody.set(id, applyTransfer(entry.base, owner, entry.offer, id));
+        depth.set(id, depth.get(entry.offer.prev)! + 1);
+        history.push({
+          kind: 'transfer',
+          id,
+          at: entry.offer.ts,
+          from: entry.offer.author,
+          to: entry.offer.to,
+          isReturn: isReturn(entry.base, owner, entry.offer.to),
+          ...(entry.offer.due !== undefined ? { due: entry.offer.due } : {}),
+        });
         entry.accepted = true;
         superseded.add(entry.offer.prev);
         return true;
@@ -151,6 +203,15 @@ export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolEvent>
         }
         if (!event.prev.every((p) => custody.has(p))) return false;
         custody.set(id, event.outcome === 'returned' ? atHome(owner) : LOST);
+        depth.set(id, Math.max(...event.prev.map((p) => depth.get(p)!)) + 1);
+        history.push({
+          kind: 'reclaim',
+          id,
+          at: event.ts,
+          by: owner,
+          outcome: event.outcome,
+          settledDispute: event.prev.length > 1,
+        });
         for (const p of event.prev) superseded.add(p);
         return true;
       }
@@ -205,6 +266,7 @@ export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolEvent>
     status: current ? current.status : 'forked',
     current,
     branches,
+    history: history.sort((a, b) => depth.get(a.id)! - depth.get(b.id)! || byId(a, b)),
     rejected: [...rejected].map(([id, reason]) => ({ id, reason })).sort(byId),
     orphans: chain
       .map((e) => e.id)

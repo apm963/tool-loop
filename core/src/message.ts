@@ -45,6 +45,8 @@ export interface Bundle {
   /** The event this bundle is about, e.g. the offer to review. Absent for a plain sync. */
   focus?: EventId;
   request?: BorrowRequest;
+  /** The sender's `summarize` of this circle, so the receiver can work out what the sender lacks. */
+  summary?: Uint8Array;
 }
 
 export type DecodeFailure = 'malformed' | 'unsupported-version' | 'unknown-circle' | 'cannot-decrypt';
@@ -59,13 +61,14 @@ export function encodeInvite(invite: { name: string; key: Uint8Array; events: Si
 
 export function encodeBundle(
   key: Uint8Array,
-  bundle: { events: SignedEvent[]; focus?: EventId; request?: Uint8Array },
+  bundle: { events: SignedEvent[]; focus?: EventId; request?: Uint8Array; summary?: Uint8Array },
 ): Uint8Array {
   const circle = hexToBytes(circleIdOf(key));
   const inner = encodeCanonical([
     bundle.events.map(encodeSigned),
     bundle.focus ? hexToBytes(bundle.focus) : null,
     bundle.request ?? null,
+    bundle.summary ?? null,
   ]);
   return encodeCanonical([VERSION, KIND_BUNDLE, circle, seal(key, inner, concatBytes(BUNDLE_CONTEXT, circle))]);
 }
@@ -109,8 +112,9 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
     } catch {
       return malformed;
     }
-    if (!Array.isArray(inner) || inner.length !== 3) return malformed;
-    const [wires, focus, requestWire] = inner as unknown[];
+    if (!Array.isArray(inner) || inner.length !== 4) return malformed;
+    const [wires, focus, requestWire, summary] = inner as unknown[];
+    if (summary !== null && !(summary instanceof Uint8Array)) return malformed;
     const opened = openAll(wires);
     if (!opened) return malformed;
     if (focus !== null && !(focus instanceof Uint8Array && focus.length === 32)) return malformed;
@@ -128,6 +132,7 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
         ...opened.kept,
         ...(focus ? { focus: bytesToHex(focus) as EventId } : {}),
         ...(request ? { request } : {}),
+        ...(summary ? { summary } : {}),
       },
       dropped: opened.dropped,
     };

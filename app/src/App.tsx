@@ -1,5 +1,6 @@
 import type { PublicKey, ToolId } from '@toolloop/core';
 import { createSignal, For, Match, Show, Switch } from 'solid-js';
+import { Activity } from './screens/Activity';
 import { Browse, BorrowRequest } from './screens/Browse';
 import { Circles } from './screens/Circles';
 import { Onboarding } from './screens/Onboarding';
@@ -11,21 +12,24 @@ import { IncomingView } from './ui/IncomingView';
 import { Receive } from './ui/Receive';
 
 type Route =
-  | { name: 'tools' | 'browse' | 'circles' | 'you' | 'scan' }
-  | { name: 'tool'; tool: ToolId; lendTo?: PublicKey; from: 'tools' | 'browse' }
+  | { name: Tab | 'scan' }
+  | { name: 'tool'; tool: ToolId; lendTo?: PublicKey; from: Tab }
   | { name: 'request'; tool: ToolId }
   | { name: 'incoming'; incoming: Incoming };
 
-const TABS = [
+type Tab = 'tools' | 'browse' | 'circles' | 'activity' | 'you';
+
+const TABS: [Tab, string][] = [
   ['tools', 'My tools'],
   ['browse', 'Browse'],
   ['circles', 'Circles'],
+  ['activity', 'Activity'],
   ['you', 'You'],
-] as const;
+];
 
 export function App(props: { session: Session; initialMessage?: Uint8Array }) {
   const [route, setRoute] = createSignal<Route>({ name: 'tools' });
-  const go = (name: 'tools' | 'browse' | 'circles' | 'you' | 'scan') => setRoute({ name });
+  const go = (name: Tab | 'scan') => setRoute({ name });
 
   const receive = async (message: Uint8Array) => {
     setRoute({ name: 'incoming', incoming: await props.session.receive(message) });
@@ -74,6 +78,9 @@ export function App(props: { session: Session; initialMessage?: Uint8Array }) {
               </Match>
               <Match when={route().name === 'circles'}>
                 <Circles session={props.session} onScan={() => go('scan')} />
+              </Match>
+              <Match when={route().name === 'activity'}>
+                <Activity session={props.session} onOpen={(tool) => setRoute({ name: 'tool', tool, from: 'activity' })} />
               </Match>
               <Match when={route().name === 'you'}>
                 <You session={props.session} profile={profile()} />

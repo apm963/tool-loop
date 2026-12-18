@@ -70,6 +70,29 @@ describe.each(implementations)('%s', (_name, make) => {
     expect(loaded[0]?.key).toBeInstanceOf(Uint8Array);
   });
 
+  it('remembers when the last backup was made', async () => {
+    const open = make();
+    expect(await open().lastBackupAt()).toBeNull();
+    await open().recordBackup(777);
+    expect(await open().lastBackupAt()).toBe(777);
+  });
+
+  it('erases everything on clear, after which a different identity can be saved', async () => {
+    const open = make();
+    const key = newCircleKey();
+    await open().saveIdentity(stored);
+    await open().appendEvents([createTool(me, { name: 'Drill' }, { now: 1 })]);
+    await open().saveCircle({ id: circleIdOf(key), name: 'Elm', key, joinedAt: 1 });
+    await open().recordBackup(5);
+    await open().clear();
+    const store = open();
+    expect(await store.loadIdentity()).toBeNull();
+    expect(await store.loadEvents()).toEqual([]);
+    expect(await store.loadCircles()).toEqual([]);
+    expect(await store.lastBackupAt()).toBeNull();
+    await store.saveIdentity({ ...stored, secretKey: generateIdentity().secretKey });
+  });
+
   it('accepts an empty append', async () => {
     const store = make()();
     await store.appendEvents([]);
@@ -104,6 +127,9 @@ describe('openLog', () => {
       loadEvents: async () => [wire, corrupt],
       loadCircles: async () => [],
       saveCircle: async () => {},
+      lastBackupAt: async () => null,
+      recordBackup: async () => {},
+      clear: async () => {},
     };
     const opened = await openLog(store);
     expect(opened.skipped).toBe(1);

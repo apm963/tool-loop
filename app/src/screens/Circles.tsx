@@ -45,7 +45,7 @@ export function Circles(props: { session: Session; onScan(): void }) {
             hint={
               sharing()!.kind === 'invite'
                 ? 'Anyone who gets this can join the circle and see what its members share, so send it only to the person you mean. After they join, scan the code their app shows.'
-                : 'This carries everything you know about this circle: members, tools and who has what. Have another member scan it.'
+                : 'Have another member scan this. It tells their app what you already have; it will show a code back with anything you are missing, and you may be asked to do the same once more.'
             }
           />
           <div class="actions">

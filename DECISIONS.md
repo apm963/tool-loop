@@ -145,6 +145,36 @@ The app always offers link and file, and QR whenever the message fits in 255 fra
 
 Last-writer-wins like tool details. Identities created in Phase 2 get one published automatically on next launch. Unknown people are shown by fingerprint prefix. Supersedes decision 21.
 
+## 30. Reconciliation by group digests (2026-12-18)
+
+The plan called for a git-style heads exchange. Built instead: a summary of 8 bytes per tool (plus 8 for memberships and names), each a digest over that group's event IDs (`core/src/sync.ts`). Where digests differ, the whole group is resent. Heads only describe custody chains, and tool details, names and memberships are not chains; digests cover everything with one mechanism. The cost is resending events the other side already has, which is small because a tool's history is small.
+
+An exchange is: summary, reply, reply. Each reply carries the replier's own summary, which is how a device that is merely behind finds out. It can take a message or two more when the exchange itself reveals new members. A property test checks convergence from arbitrary pairs of partial logs.
+
+A plain "Sync" therefore opens with a small message (summary plus your name and membership) rather than Phase 3's full dump.
+
+## 31. Gossip rides on handovers only when it is free (2026-12-18)
+
+Offer and acceptance messages include the sender's summary only if that does not add a QR frame. If the receiver then sees the two devices differ, the app offers a "Sync with them" step. Events themselves are not piggybacked: without knowing what the other side has, guessing would bloat every handover.
+
+## 32. Storage limits on arrival (2026-12-18)
+
+Incoming events are refused beyond 500 tools per owner or 2000 events per tool, and names or joins that change nothing are dropped (`core/src/limits.ts`). Limits apply only to events from others, on arrival; nothing is ever deleted. The numbers are guesses meant to be far above real use.
+
+## 33. Tool history is ordered by the chain, not the clock (2026-12-18)
+
+`ToolView.history` lists applied custody changes by distance from `tool.created`, so it is identical on every device regardless of anyone's clock. Acceptances have no timestamp (decision 5), so a transfer shows the offer's time. The Activity tab merges histories across tools and does sort by those claimed times, newest first; a wrong clock can misplace an entry there but cannot change any state.
+
+## 34. Backup file: scrypt + XChaCha20-Poly1305, whole device (2026-12-18)
+
+A backup holds the identity key, circle keys and every event, encrypted under a key from scrypt (N=2^16, r=8, p=1; about 64 MB and a second or so per guess). Passphrases are NFKC-normalised and must be at least 8 characters. Restoring re-verifies every event. Files asking for more than 2^20 work are refused unread.
+
+The app nags until a first backup exists and shows the date of the last one. It does not detect that the log has grown since; a stale backup still restores the identity, and events come back from friends by syncing.
+
+## 35. New phone means move, not copy (2026-12-18)
+
+Restore is only offered on a device with no identity, and the old device has an "Erase this device" action. Nothing technically stops someone restoring on two devices and using both; the UI warns that this creates conflicting records. Erase requires typing a confirmation word.
+
 ## Planned, not yet built
 
-Recorded in the approved plan; each gets an entry here when implemented: git-style heads reconciliation; encrypted backup; "move, not multi-device" for new phones; STUN-only live sync.
+Recorded in the approved plan; gets an entry here when implemented: STUN-only live sync.

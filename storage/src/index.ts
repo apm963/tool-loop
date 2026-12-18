@@ -1,3 +1,4 @@
+export { exportBackup, MIN_PASSPHRASE, readBackup, restoreBackup, type BackupData, type BackupFailure } from './backup';
 export { IndexedDbStore } from './indexeddb';
 export { openLog } from './load';
 export { MemoryStore } from './memory';

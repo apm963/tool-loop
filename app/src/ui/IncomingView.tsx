@@ -77,7 +77,7 @@ export function IncomingView(props: {
                             const circle = await props.session.join(incoming().invite);
                             setReply({
                               message: props.session.syncMessage(circle),
-                              hint: `You're in. Now show this to ${incoming().from[0] ?? 'the person who invited you'} so they know you have joined and can see your tools. Then ask them to show you theirs.`,
+                              hint: `You're in. Now show this to ${incoming().from[0] ?? 'the person who invited you'}. Their app will show a code back with the circle's tools; scan that to finish.`,
                               fileName: 'toolloop-sync',
                             });
                           })
@@ -139,7 +139,25 @@ export function IncomingView(props: {
                     <strong>{incoming().tool.name}</strong> is now{' '}
                     {incoming().holder ? (incoming().holder!.isMe ? 'with you' : `with ${incoming().holder!.name}`) : 'unaccounted for'}.
                   </p>
-                  <div class="actions"><Done /></div>
+                  <div class="actions">
+                    <Show when={incoming().reply}>
+                      {(reply) => (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReply({
+                              message: reply(),
+                              hint: 'You and they have different records. Show them this to bring you both up to date; their app may show one back.',
+                              fileName: 'toolloop-sync',
+                            })
+                          }
+                        >
+                          Sync with them
+                        </button>
+                      )}
+                    </Show>
+                    <Done />
+                  </div>
                 </>
               )}
             </Match>
@@ -171,27 +189,42 @@ export function IncomingView(props: {
             <Match when={props.incoming.kind === 'synced' && props.incoming}>
               {(incoming) => (
                 <>
-                  <h1>Synced with “{incoming().circle.name}”</h1>
+                  <h1>{incoming().reply ? 'Nearly synced' : 'In sync'} with “{incoming().circle.name}”</h1>
                   <p>
                     {incoming().added === 0
-                      ? 'You already had everything in it.'
+                      ? 'Nothing new for you this time.'
                       : `Received ${incoming().added} new record${incoming().added === 1 ? '' : 's'}.`}
                   </p>
-                  <div class="actions">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setReply({
-                          message: props.session.syncMessage(incoming().circle.id),
-                          hint: 'Show this to them so they have everything you have.',
-                          fileName: 'toolloop-sync',
-                        })
-                      }
-                    >
-                      Send them yours
-                    </button>
-                    <Done />
-                  </div>
+                  <Show when={incoming().refused > 0}>
+                    <p class="muted">
+                      {incoming().refused} record{incoming().refused === 1 ? ' was' : 's were'} not kept: outdated, or over
+                      the storage limit per person.
+                    </p>
+                  </Show>
+                  <Show
+                    when={incoming().reply}
+                    fallback={
+                      <>
+                        <p>You both have the same records now.</p>
+                        <div class="actions">
+                          <Done />
+                        </div>
+                      </>
+                    }
+                  >
+                    {(reply) => (
+                      <>
+                        <Share
+                          message={reply()}
+                          hint="Now show this back to them. It tells their app what you have, and carries anything they are missing."
+                          fileName="toolloop-sync"
+                        />
+                        <div class="actions">
+                          <Done />
+                        </div>
+                      </>
+                    )}
+                  </Show>
                 </>
               )}
             </Match>

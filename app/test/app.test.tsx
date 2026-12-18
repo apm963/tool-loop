@@ -5,10 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { openSession, type Session } from '../src/session';
 
+let restarts = 0;
 const deps = {
   now: () => 1_700_000_000_000,
   checkPersistence: async () => 'best-effort' as const,
   requestPersistence: async () => 'best-effort' as const,
+  restart: () => void restarts++,
 };
 
 let dispose: (() => void) | undefined;
@@ -106,9 +108,10 @@ describe('inventory', () => {
     expect(text()).toContain('Not lending right now');
     expect(document.querySelectorAll('.tool')).toHaveLength(1);
 
+    expect(text()).toContain('You have no backup');
     button('You').click();
     expect(text()).toMatch(/[0-9a-f]{4}(-[0-9a-f]{4}){3}/);
-    expect(text()).toContain('There is no backup yet');
+    expect(text()).toContain('You have never made a backup');
 
     await mount(store);
     expect(text()).not.toContain('Create my identity');
@@ -159,10 +162,13 @@ describe('circles and lending', () => {
     expect(document.querySelector('.qr svg')).toBeTruthy();
     button('Done').click();
 
-    // Sync both ways, then the catalog shows Alice's ladder.
-    await alice.receive(me.syncMessage(circle));
-    await pasteLink(alice.syncMessage(circle));
-    await seen('Synced with “Elm Street”');
+    // Alice scans Bob's code and shows one back; Bob scans it and gets the catalog.
+    // Bob's first code already told Alice who he is, so that settles it.
+    const fromAlice = await alice.receive(me.syncMessage(circle));
+    if (fromAlice.kind !== 'synced' || !fromAlice.reply) throw new Error('expected a reply from Alice');
+    await pasteLink(fromAlice.reply);
+    await seen('In sync with “Elm Street”');
+    expect(text()).toContain('You both have the same records now');
     button('Done').click();
     button('Browse').click();
     expect(text()).toContain('Alice');
@@ -199,8 +205,9 @@ describe('circles and lending', () => {
     const invite = await bob.receive(me.inviteMessage(circle));
     if (invite.kind !== 'invite') throw new Error('expected invite');
     await bob.join(invite.invite);
-    await me.receive(bob.syncMessage(circle));
-    await bob.receive(me.syncMessage(circle));
+    const reply = await me.receive(bob.syncMessage(circle));
+    if (reply.kind !== 'synced' || !reply.reply) throw new Error('expected a reply');
+    await bob.receive(reply.reply);
 
     await pasteLink(bob.requestMessage(me.tools()[0]!.tool, 'For Saturday?'));
     await seen('Bob would like to borrow');
@@ -222,6 +229,80 @@ describe('circles and lending', () => {
     type('displayName', 'Bob');
     submit();
     await seen('Join “Elm Street”');
+  });
+
+  it('shows history and activity for a loan', async () => {
+    const { session: me } = await mount();
+    await onboard('Adam');
+    await me.addTool({ name: 'Drill' });
+    const circle = await me.createCircle('Elm Street');
+    const bob = await friend('Bob');
+    const invite = await bob.receive(me.inviteMessage(circle));
+    if (invite.kind !== 'invite') throw new Error('expected invite');
+    await bob.join(invite.invite);
+    await me.receive(bob.syncMessage(circle));
+    const drill = me.tools()[0]!.tool;
+    const offer = await bob.receive(await me.offer(drill, bob.profile()!.publicKey, { due: 1_600_000_000_000 }));
+    if (offer.kind !== 'offer') throw new Error('expected offer');
+    await me.receive(await bob.accept(drill, offer.offer.id));
+
+    await seen('Overdue');
+    button('Drill').click();
+    await seen('History');
+    expect(text()).toContain('You lent it to Bob, due');
+    expect(text()).toContain('You added it');
+    button('Activity').click();
+    await seen('You lent it to Bob');
+  });
+
+  it('makes a backup, and erases only after the confirmation word is typed', async () => {
+    const saved: string[] = [];
+    URL.createObjectURL = () => 'blob:x';
+    URL.revokeObjectURL = () => {};
+    HTMLAnchorElement.prototype.click = function () {
+      saved.push(this.download);
+    };
+    const { session: me } = await mount();
+    await onboard('Adam');
+    button('You').click();
+
+    type('backupPassphrase', 'correct horse battery');
+    type('backupPassphraseAgain', 'correct horse batteri');
+    document.querySelector('form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await seen('do not match');
+    type('backupPassphraseAgain', 'correct horse battery');
+    submit();
+    await seen('Backup saved');
+    expect(saved[0]).toMatch(/^toolloop-backup-\d{4}-\d\d-\d\d\.toolloop-backup$/);
+    expect(me.lastBackup()).not.toBeNull();
+    expect(text()).toContain('Last backup:');
+
+    expect(button('Erase everything').disabled).toBe(true);
+    type('eraseConfirm', 'ERASE');
+    expect(button('Erase everything').disabled).toBe(false);
+    button('Erase everything').click();
+    await vi.waitFor(() => expect(restarts).toBe(1));
+  });
+
+  it('offers to restore from a backup on first launch', async () => {
+    const alice = await friend('Alice');
+    await alice.addTool({ name: 'Drill' });
+    const file = await alice.backup('correct horse battery');
+    const { store } = await mount();
+    button('I have a backup file').click();
+    const input = field('backupFile');
+    Object.defineProperty(input, 'files', { value: [new File([file as BlobPart], 'b.toolloop-backup')] });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    type('passphrase', 'nope nope nope');
+    submit();
+    await seen('does not open this backup');
+    type('passphrase', 'correct horse battery');
+    const before = restarts;
+    submit();
+    await vi.waitFor(() => expect(restarts).toBe(before + 1));
+    await mount(store);
+    expect(text()).toContain('Drill');
+    expect(text()).not.toContain('Create my identity');
   });
 
   it('explains a code it cannot use', async () => {

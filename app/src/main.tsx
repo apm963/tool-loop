@@ -17,6 +17,7 @@ try {
     now: () => Date.now(),
     checkPersistence,
     requestPersistence,
+    restart: () => location.reload(),
   });
   render(() => <App session={session} {...(initialMessage ? { initialMessage } : {})} />, root);
 } catch (error) {

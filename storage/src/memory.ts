@@ -6,6 +6,7 @@ export class MemoryStore implements Store {
   private identity: StoredIdentity | null = null;
   private readonly events = new Map<EventId, Uint8Array>();
   private readonly circles = new Map<CircleId, StoredCircle>();
+  private backupAt: number | null = null;
 
   async loadIdentity(): Promise<StoredIdentity | null> {
     return this.identity && { ...this.identity };
@@ -32,5 +33,20 @@ export class MemoryStore implements Store {
 
   async saveCircle(circle: StoredCircle): Promise<void> {
     this.circles.set(circle.id, { ...circle });
+  }
+
+  async lastBackupAt(): Promise<number | null> {
+    return this.backupAt;
+  }
+
+  async recordBackup(at: number): Promise<void> {
+    this.backupAt = at;
+  }
+
+  async clear(): Promise<void> {
+    this.identity = null;
+    this.events.clear();
+    this.circles.clear();
+    this.backupAt = null;
   }
 }

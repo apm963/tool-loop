@@ -81,7 +81,7 @@ describe('bundle', () => {
     // Build the sealed payload by hand, as a malicious member holding the key could.
     const circleBytes = hexToBytes(circle);
     const context = concatBytes(utf8ToBytes('toolloop/v1/bundle'), circleBytes);
-    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null]);
+    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null, null]);
     const bytes = encodeCanonical([1, 2, circleBytes, seal(key, inner, context)]);
     const decoded = decodeMessage(bytes, keyOf);
     if (!decoded.ok) throw new Error(decoded.reason);

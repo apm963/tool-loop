@@ -1,4 +1,4 @@
-import type { ToolView } from '@toolloop/core';
+import type { HistoryEntry, ToolView } from '@toolloop/core';
 import type { Session } from '../session';
 
 export function formatDate(ms: number): string {
@@ -21,4 +21,26 @@ export function whereabouts(session: Session, tool: ToolView): string {
   const who = session.person(holder);
   const due = tool.current?.loans.at(-1)?.due;
   return `With ${who.isMe ? 'you' : who.name}${due === undefined ? '' : `, due ${formatDate(due)}`}`;
+}
+
+/** One history entry as a sentence. */
+export function describeEntry(session: Session, entry: HistoryEntry): string {
+  const name = (key: Parameters<Session['person']>[0]) => {
+    const who = session.person(key);
+    return who.isMe ? 'You' : who.name;
+  };
+  switch (entry.kind) {
+    case 'created':
+      return `${name(entry.by)} added it`;
+    case 'transfer': {
+      const to = session.person(entry.to);
+      const target = to.isMe ? 'you' : to.name;
+      if (entry.isReturn) return `${name(entry.from)} returned it to ${target}`;
+      return `${name(entry.from)} lent it to ${target}${entry.due === undefined ? '' : `, due ${formatDate(entry.due)}`}`;
+    }
+    case 'reclaim': {
+      const what = entry.outcome === 'lost' ? 'marked it as lost' : 'marked it as back';
+      return `${name(entry.by)} ${what}${entry.settledDispute ? ', settling conflicting records' : ''}`;
+    }
+  }
 }

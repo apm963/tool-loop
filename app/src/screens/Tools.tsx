@@ -21,6 +21,11 @@ export function ToolCard(props: { session: Session; tool: ToolView; onOpen(): vo
             <span class="badge" data-status={props.tool.status}>
               {whereabouts(props.session, props.tool)}
             </span>
+            <Show when={props.session.overdue(props.tool)}>
+              <span class="badge" data-overdue>
+                Overdue
+              </span>
+            </Show>
             <Show when={LISTING[props.tool.listing]}>
               {(label) => (
                 <span class="badge" data-listing={props.tool.listing}>
@@ -55,6 +60,12 @@ export function Tools(props: { session: Session; onOpen(tool: ToolId): void }) {
         </>
       }
     >
+      <Show when={props.session.lastBackup() === null && props.session.tools().length + props.session.circles().length > 0}>
+        <div class="notice">
+          <strong>You have no backup.</strong>
+          <p>If this device is lost or its browser data cleared, your identity goes with it. Make a backup under “You”.</p>
+        </div>
+      </Show>
       <div class="heading">
         <h1>My tools</h1>
         <button type="button" class="primary" onClick={() => setAdding(true)}>

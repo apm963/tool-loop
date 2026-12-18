@@ -30,6 +30,11 @@ export interface Store {
   loadCircles(): Promise<StoredCircle[]>;
   /** Adds a circle, or replaces the stored one with the same id. */
   saveCircle(circle: StoredCircle): Promise<void>;
+  /** When a backup was last exported from this device, or null if never. */
+  lastBackupAt(): Promise<number | null>;
+  recordBackup(at: number): Promise<void>;
+  /** Erases everything, including the identity. There is no undo. */
+  clear(): Promise<void>;
 }
 
 export function sameKey(a: Uint8Array, b: Uint8Array): boolean {

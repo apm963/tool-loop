@@ -1,4 +1,4 @@
-import { createTool, generateIdentity } from '@toolloop/core';
+import { createTool, generateIdentity, type CircleId } from '@toolloop/core';
 import { MemoryStore, type Persistence, type Store } from '@toolloop/storage';
 import { frameCount } from '@toolloop/transport';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +10,7 @@ function deps(overrides: Partial<SessionDeps> = {}): SessionDeps {
     now: () => (clock += 1_000),
     checkPersistence: async () => 'best-effort',
     requestPersistence: async () => 'persistent',
+    restart: () => {},
     ...overrides,
   };
 }
@@ -29,13 +30,25 @@ function expectKind<K extends Incoming['kind']>(incoming: Incoming, kind: K): Ex
   return incoming as Extract<Incoming, { kind: K }>;
 }
 
-/** Alice creates a circle, Bob joins by invite, and they sync both ways. */
+/** Runs a sync exchange started by `a` until neither side has anything left to say. Returns the message count. */
+async function sync(a: Session, b: Session, circle: CircleId): Promise<number> {
+  let message = a.syncMessage(circle);
+  let [to, from] = [b, a];
+  for (let count = 1; ; count++) {
+    const { reply } = expectKind(await to.receive(message), 'synced');
+    if (!reply) return count;
+    if (count > 6) throw new Error('sync did not converge');
+    message = reply;
+    [to, from] = [from, to];
+  }
+}
+
+/** Alice creates a circle, Bob joins by invite, and they sync. */
 async function pair(a: Session, b: Session, circleName = 'Elm Street') {
   const circle = await a.createCircle(circleName);
   const invite = expectKind(await b.receive(a.inviteMessage(circle)), 'invite');
   await b.join(invite.invite);
-  expectKind(await a.receive(b.syncMessage(circle)), 'synced');
-  expectKind(await b.receive(a.syncMessage(circle)), 'synced');
+  await sync(b, a, circle);
   return circle;
 }
 
@@ -126,6 +139,9 @@ describe('identity and inventory', () => {
       loadEvents: () => backing.loadEvents(),
       loadCircles: () => backing.loadCircles(),
       saveCircle: (c) => backing.saveCircle(c),
+      lastBackupAt: () => backing.lastBackupAt(),
+      recordBackup: (at) => backing.recordBackup(at),
+      clear: () => backing.clear(),
       appendEvents: async (events) => {
         if (failing) throw new Error('disk full');
         await backing.appendEvents(events);
@@ -178,17 +194,24 @@ describe('circles', () => {
     expect(names(alice.circles()[0]!.members)).toEqual(['Alice']);
     expect(bob.catalog()).toEqual([]);
 
-    const fromBob = expectKind(await alice.receive(bob.syncMessage(circle)), 'synced');
-    expect(fromBob.added).toBeGreaterThan(0);
+    // Bob shows his code. Even that single scan tells Alice he has joined.
+    const first = expectKind(await alice.receive(bob.syncMessage(circle)), 'synced');
     expect(names(alice.circles()[0]!.members)).toEqual(['Alice', 'Bob']);
-    expect(alice.catalog().map((g) => [g.owner.name, g.tools.map((t) => t.name)])).toEqual([['Bob', ['Saw']]]);
-
-    expectKind(await bob.receive(alice.syncMessage(circle)), 'synced');
+    expect(first.reply).not.toBeNull();
+    // Alice shows hers back: Bob gets the circle's tools.
+    const second = expectKind(await bob.receive(first.reply!), 'synced');
+    expect(second.added).toBeGreaterThan(0);
     // Retired tools are not advertised.
     expect(bob.catalog().map((g) => [g.owner.name, g.tools.map((t) => t.name)])).toEqual([['Alice', ['Drill']]]);
+    // And Bob shows his once more: Alice gets his.
+    const third = expectKind(await alice.receive(second.reply!), 'synced');
+    expect(third.reply).toBeNull();
+    expect(alice.catalog().map((g) => [g.owner.name, g.tools.map((t) => t.name)])).toEqual([['Bob', ['Saw']]]);
 
-    // Receiving the same thing again changes nothing.
-    expect(expectKind(await bob.receive(alice.syncMessage(circle)), 'synced').added).toBe(0);
+    // Once level, a sync is a single small message either way.
+    expect(await sync(alice, bob, circle)).toBe(1);
+    expect(await sync(bob, alice, circle)).toBe(1);
+    expect(alice.syncMessage(circle).length).toBeLessThan(600);
 
     // Circles and what was learned survive a restart.
     const bobAgain = await openSession(bobStore, deps());
@@ -327,7 +350,7 @@ describe('lending between two devices', () => {
     await expect(bob.reclaim(drill, 'returned')).rejects.toThrow(/Not allowed/);
 
     // Bob learns of it at the next sync.
-    await bob.receive(alice.syncMessage(alice.circles()[0]!.id));
+    await sync(alice, bob, alice.circles()[0]!.id);
     expect(bob.borrowed()).toEqual([]);
   });
 
@@ -374,5 +397,132 @@ describe('borrow requests', () => {
     const session = await device('Bob', store);
     expect(() => session.requestMessage(theirs.id, '')).toThrow(/not in a circle together/);
     expect(alice.catalog()).toEqual([]);
+  });
+});
+
+describe('gossip', () => {
+  it('notices on a handover that the two devices differ, and offers to level them', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    await alice.addTool({ name: 'Drill' });
+    const circle = await pair(alice, bob);
+    const drill = alice.tools()[0]!.tool;
+    // Things each learns after the sync, which the other has not heard about.
+    await alice.addTool({ name: 'Ladder' });
+    await bob.addTool({ name: 'Saw' });
+
+    const offer = expectKind(await bob.receive(await alice.offer(drill, bob.profile()!.publicKey)), 'offer');
+    const done = expectKind(await alice.receive(await bob.accept(drill, offer.offer.id)), 'transferred');
+    expect(done.reply).not.toBeNull();
+
+    const atBob = expectKind(await bob.receive(done.reply!), 'synced');
+    expect(bob.catalog()[0]?.tools.map((t) => t.name)).toEqual(['Drill', 'Ladder']);
+    const atAlice = expectKind(await alice.receive(atBob.reply!), 'synced');
+    expect(atAlice.reply).toBeNull();
+    expect(alice.catalog()[0]?.tools.map((t) => t.name)).toEqual(['Saw']);
+    expect(await sync(alice, bob, circle)).toBe(1);
+  });
+
+  it('says nothing about syncing after a handover between devices that already agree', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    await alice.addTool({ name: 'Drill' });
+    await pair(alice, bob);
+    const drill = alice.tools()[0]!.tool;
+    const offer = expectKind(await bob.receive(await alice.offer(drill, bob.profile()!.publicKey)), 'offer');
+    const accepted = await bob.accept(drill, offer.offer.id);
+    // Bob's summary now includes his acceptance, which Alice receives in the same message.
+    expect(expectKind(await alice.receive(accepted), 'transferred').reply).toBeNull();
+  });
+});
+
+describe('overdue and activity', () => {
+  it('flags a loan once its due date has passed, for lender and borrower', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    await alice.addTool({ name: 'Drill' });
+    await pair(alice, bob);
+    const drill = alice.tools()[0]!.tool;
+    const due = clock + 60_000;
+    const offer = expectKind(await bob.receive(await alice.offer(drill, bob.profile()!.publicKey, { due })), 'offer');
+    await alice.receive(await bob.accept(drill, offer.offer.id));
+
+    expect(alice.overdue(alice.tool(drill)!)).toBe(false);
+    clock = due + 1;
+    expect(alice.overdue(alice.tool(drill)!)).toBe(true);
+    expect(bob.overdue(bob.tool(drill)!)).toBe(true);
+    await alice.reclaim(drill, 'returned');
+    expect(alice.overdue(alice.tool(drill)!)).toBe(false);
+  });
+
+  it('lists what has happened to visible tools, newest first', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    await alice.addTool({ name: 'Drill' });
+    await bob.addTool({ name: 'Saw' });
+    const circle = await pair(alice, bob);
+    const drill = alice.tools()[0]!.tool;
+    const offer = expectKind(await bob.receive(await alice.offer(drill, bob.profile()!.publicKey)), 'offer');
+    await alice.receive(await bob.accept(drill, offer.offer.id));
+    await sync(alice, bob, circle);
+
+    const feed = alice.activity().map((a) => [a.tool.name, a.entry.kind]);
+    expect(feed).toEqual([
+      ['Drill', 'transfer'],
+      ['Saw', 'created'],
+      ['Drill', 'created'],
+    ]);
+    expect(bob.activity().map((a) => [a.tool.name, a.entry.kind])).toEqual(feed);
+  });
+});
+
+describe('backup, restore and erase', () => {
+  it('moves a whole identity to a new device', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    await alice.addTool({ name: 'Drill' });
+    const circle = await pair(alice, bob);
+    expect(alice.lastBackup()).toBeNull();
+
+    const file = await alice.backup('correct horse battery');
+    expect(alice.lastBackup()).not.toBeNull();
+
+    const newPhone = new MemoryStore();
+    let restarted = 0;
+    const blank = await openSession(newPhone, deps({ restart: () => restarted++ }));
+    await expect(blank.restore(file, 'wrong passphrase')).rejects.toThrow(/passphrase does not open/);
+    await expect(blank.restore(new Uint8Array([1, 2]), 'correct horse battery')).rejects.toThrow(/not a ToolLoop backup/);
+    expect(restarted).toBe(0);
+    await blank.restore(file, 'correct horse battery');
+    expect(restarted).toBe(1);
+
+    const moved = await openSession(newPhone, deps());
+    expect(moved.profile()).toEqual(alice.profile());
+    expect(moved.tools().map((t) => t.name)).toEqual(['Drill']);
+    expect(names(moved.circles()[0]!.members)).toEqual(['Alice', 'Bob']);
+    // The restored device can talk to the circle straight away.
+    expect(await sync(moved, bob, circle)).toBe(1);
+  });
+
+  it('will not restore over an existing identity', async () => {
+    const alice = await device('Alice');
+    const file = await alice.backup('correct horse battery');
+    const eve = await device('Eve');
+    await expect(eve.restore(file, 'correct horse battery')).rejects.toThrow(/already has an identity/);
+  });
+
+  it('erases the device', async () => {
+    const store = new MemoryStore();
+    let restarted = 0;
+    const session = await openSession(store, deps({ restart: () => restarted++ }));
+    await session.createIdentity('Adam');
+    await session.addTool({ name: 'Drill' });
+    await session.createCircle('Elm');
+    await session.erase();
+    expect(restarted).toBe(1);
+    const after = await openSession(store, deps());
+    expect(after.profile()).toBeNull();
+    expect(after.tools()).toEqual([]);
+    expect(after.circles()).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 import type { PublicKey, ToolId } from '@toolloop/core';
 import { createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { Session } from '../session';
-import { endOfDay, formatDate, whereabouts } from '../ui/format';
+import { describeEntry, endOfDay, formatDate, whereabouts } from '../ui/format';
 import { Share } from '../ui/Share';
 import { ToolForm } from './ToolForm';
 
@@ -149,7 +149,12 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
             <p>
               <span class="badge" data-status={view().status}>
                 {whereabouts(props.session, view())}
-              </span>
+              </span>{' '}
+              <Show when={props.session.overdue(view())}>
+                <span class="badge" data-overdue>
+                  Overdue
+                </span>
+              </Show>
             </p>
             <Show when={!mine()}>
               <p>Belongs to {props.session.person(view().owner).name}.</p>
@@ -234,6 +239,20 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
                 </button>
               </Show>
             </div>
+
+            <section>
+              <h2>History</h2>
+              <ol class="history">
+                <For each={[...view().history].reverse()}>
+                  {(entry) => (
+                    <li>
+                      <span>{describeEntry(props.session, entry)}</span>
+                      <time>{formatDate(entry.at)}</time>
+                    </li>
+                  )}
+                </For>
+              </ol>
+            </section>
           </Match>
         </Switch>
       )}

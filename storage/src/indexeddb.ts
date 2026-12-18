@@ -6,6 +6,7 @@ const META = 'meta';
 const EVENTS = 'events';
 const CIRCLES = 'circles';
 const IDENTITY_KEY = 'identity';
+const BACKUP_KEY = 'lastBackupAt';
 
 interface EventRow {
   id: string;
@@ -66,6 +67,23 @@ export class IndexedDbStore implements Store {
   async saveCircle(circle: StoredCircle): Promise<void> {
     const tx = (await this.open()).transaction(CIRCLES, 'readwrite');
     tx.objectStore(CIRCLES).put({ ...circle });
+    await committed(tx);
+  }
+
+  async lastBackupAt(): Promise<number | null> {
+    const tx = (await this.open()).transaction(META, 'readonly');
+    return (await result<number | undefined>(tx.objectStore(META).get(BACKUP_KEY))) ?? null;
+  }
+
+  async recordBackup(at: number): Promise<void> {
+    const tx = (await this.open()).transaction(META, 'readwrite');
+    tx.objectStore(META).put(at, BACKUP_KEY);
+    await committed(tx);
+  }
+
+  async clear(): Promise<void> {
+    const tx = (await this.open()).transaction([META, EVENTS, CIRCLES], 'readwrite');
+    for (const name of [META, EVENTS, CIRCLES]) tx.objectStore(name).clear();
     await committed(tx);
   }
 
