@@ -15,11 +15,12 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 6. **Live sync.** Optional automatic sync between members who are online, over Trystero (Nostr relays plus WebRTC); presence counts; offers can be accepted from a list without exchanging codes.
 
+Hosting: live at https://toolloop.mazzy.xyz (S3 behind CloudFront, `infra/hosting.yaml`). Publish with `infra/deploy.sh`.
+
 ## Next
 
 7. **Capacitor wrappers.** Not started. Blocked on:
    - A machine that can build them: this one has no Xcode (command line tools only) and no Java runtime, so neither the iOS nor the Android project could be built or run.
-   - Hosting at `toolloop.mazzy.xyz` (S3 behind CloudFront), which also unblocks every real-device check below. Needs a certificate and two DNS records at the registrar.
    - An Apple developer team for signing.
 
    Known work once unblocked: share and save through native plugins (Android's WebView has no Web Share), camera permission strings, skipping the service worker inside the wrapper, and re-checking storage persistence and WebRTC in both WebViews.
@@ -34,7 +35,7 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 ## To verify on real devices
 
-- Whether iOS Safari and the Home Screen app share storage. Needs an HTTPS deploy.
+- Whether iOS Safari and the Home Screen app share storage.
 - Whether iOS grants persistent storage to the installed app.
 - Safe link length through WhatsApp and SMS.
 - Live sync between phones on different networks, including mobile data.
