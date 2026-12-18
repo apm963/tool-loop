@@ -1,25 +1,64 @@
 import {
+  acceptTransfer,
+  AuthoringError,
+  chainDependencies,
+  circleIdOf,
+  circleScope,
   createTool,
+  decodeMessage,
+  encodeBundle,
+  encodeInvite,
   fingerprint,
   generateIdentity,
   identityFromSecret,
+  joinCircle,
+  MAX_DISPLAY_NAME,
+  newCircleKey,
+  offerTransfer,
+  reclaimTool,
+  signRequest,
+  updateProfile,
   updateTool,
+  type AuthoringErrorCode,
+  type BorrowRequest,
+  type CircleId,
+  type EventId,
   type Identity,
+  type Invite,
   type Listing,
+  type OwnerReclaim,
+  type PendingOffer,
   type PublicKey,
   type SignedEvent,
   type ToolDetails,
   type ToolId,
   type ToolView,
 } from '@toolloop/core';
-import { openLog, type Persistence, type Store } from '@toolloop/storage';
+import { openLog, type Persistence, type Store, type StoredCircle } from '@toolloop/storage';
 import { createSignal, type Accessor } from 'solid-js';
 
-export interface Profile {
+export interface Person {
   publicKey: PublicKey;
-  displayName: string;
+  /** Their published display name, or a short form of their fingerprint if we have not received one. */
+  name: string;
   fingerprint: string;
+  isMe: boolean;
 }
+
+export interface CircleView {
+  id: CircleId;
+  name: string;
+  members: Person[];
+}
+
+/** What a scanned code, opened link or imported file turned out to be. */
+export type Incoming =
+  | { kind: 'invite'; invite: Invite; from: string[]; alreadyMember: boolean }
+  | { kind: 'offer'; tool: ToolView; offer: PendingOffer; from: Person }
+  | { kind: 'transferred'; tool: ToolView; holder: Person | null }
+  | { kind: 'request'; tool: ToolView | null; from: Person; request: BorrowRequest }
+  | { kind: 'synced'; circle: CircleView; added: number }
+  | { kind: 'error'; message: string };
 
 export interface SessionDeps {
   now(): number;
@@ -27,61 +66,192 @@ export interface SessionDeps {
   requestPersistence(): Promise<Persistence>;
 }
 
-/** Everything the UI can read or do. State is derived from the event log; the signals are a view of it. */
+/** Everything the UI can read or do. State is derived from the event log; the accessors are a view of it. */
 export interface Session {
-  profile: Accessor<Profile | null>;
+  profile: Accessor<Person | null>;
   /** Tools this user owns, by name. */
   tools: Accessor<ToolView[]>;
+  /** Tools this user currently holds but does not own. */
+  borrowed: Accessor<ToolView[]>;
+  /** Other members' tools, grouped by owner, leaving out retired ones. */
+  catalog: Accessor<{ owner: Person; tools: ToolView[] }[]>;
+  circles: Accessor<CircleView[]>;
   persistence: Accessor<Persistence>;
   /** Stored events that failed verification on load and were ignored. */
   skippedEvents: number;
+
+  person(publicKey: PublicKey): Person;
+  tool(id: ToolId): ToolView | null;
+  /** Who this user may hand the tool to right now. Empty if they do not hold it. */
+  recipients(tool: ToolView): Person[];
+
   createIdentity(displayName: string): Promise<void>;
   addTool(details: ToolDetails): Promise<void>;
   editTool(tool: ToolId, details: ToolDetails & { listing: Listing }): Promise<void>;
+  reclaim(tool: ToolId, outcome: OwnerReclaim['outcome']): Promise<void>;
+
+  createCircle(name: string): Promise<CircleId>;
+  join(invite: Invite): Promise<CircleId>;
+
+  /** Each of these returns message bytes to show as a QR code or send as a link. */
+  inviteMessage(circle: CircleId): Uint8Array;
+  syncMessage(circle: CircleId): Uint8Array;
+  offer(tool: ToolId, to: PublicKey, terms?: { due?: number; allowReshare?: boolean }): Promise<Uint8Array>;
+  offerMessage(tool: ToolId, offer: EventId): Uint8Array;
+  accept(tool: ToolId, offer: EventId): Promise<Uint8Array>;
+  requestMessage(tool: ToolId, note: string): Uint8Array;
+
+  /** Takes in message bytes from any transport. Never rejects for bad input; reports it instead. */
+  receive(message: Uint8Array): Promise<Incoming>;
 }
 
-export const MAX_DISPLAY_NAME = 40;
+export { MAX_DISPLAY_NAME };
+
+const AUTHORING_MESSAGES: Partial<Record<AuthoringErrorCode, string>> = {
+  'giver-not-holder': 'You do not have this tool right now.',
+  'tool-lost': 'This tool is marked as lost.',
+  'tool-forked': 'This tool has conflicting records. Its owner needs to resolve that first.',
+  'reshare-not-allowed': 'The owner has not allowed this tool to be lent on.',
+  'offer-not-pending': 'That offer is no longer open.',
+  'offer-not-for-you': 'That offer is for someone else.',
+};
 
 export async function openSession(store: Store, deps: SessionDeps): Promise<Session> {
-  const [{ log, skipped }, stored, initialPersistence] = await Promise.all([
+  const [{ log, skipped }, stored, storedCircles, initialPersistence] = await Promise.all([
     openLog(store),
     store.loadIdentity(),
+    store.loadCircles(),
     deps.checkPersistence(),
   ]);
 
   let identity: Identity | null = stored ? identityFromSecret(stored.secretKey) : null;
-  const toProfile = (id: Identity, displayName: string): Profile => ({
-    publicKey: id.publicKey,
-    displayName,
-    fingerprint: fingerprint(id.publicKey),
-  });
-  const mine = (): ToolView[] =>
-    log
-      .views()
-      .filter((view) => view.owner === identity?.publicKey)
-      .sort((a, b) => a.name.localeCompare(b.name) || a.tool.localeCompare(b.tool));
+  const circleKeys = new Map<CircleId, StoredCircle>(storedCircles.map((c) => [c.id, c]));
 
-  const [profile, setProfile] = createSignal(identity && stored ? toProfile(identity, stored.displayName) : null);
-  const [tools, setTools] = createSignal(mine());
+  // One counter stands for "the log or circles changed"; every accessor reads it.
+  const [version, setVersion] = createSignal(0);
   const [persistence, setPersistence] = createSignal(initialPersistence);
+  const derived = <T>(compute: () => T): Accessor<T> => () => (version(), compute());
+  const changed = () => setVersion((v) => v + 1);
 
   const requireIdentity = (): Identity => {
     if (!identity) throw new Error('Create your identity first.');
     return identity;
   };
-
-  /** Durable first: an event only becomes visible once storage has confirmed it. */
-  const commit = async (event: SignedEvent): Promise<void> => {
-    await store.appendEvents([event]);
-    log.add(event);
-    setTools(mine());
+  const requireCircle = (id: CircleId): StoredCircle => {
+    const circle = circleKeys.get(id);
+    if (!circle) throw new Error('You are not in that circle.');
+    return circle;
+  };
+  const requireTool = (id: ToolId): ToolView => {
+    const view = log.view(id);
+    if (!view) throw new Error('That tool no longer exists.');
+    return view;
   };
 
-  return {
-    profile,
-    tools,
+  /** Durable first: events only become visible once storage has confirmed them. */
+  const commit = async (...events: SignedEvent[]): Promise<void> => {
+    await store.appendEvents(events);
+    for (const event of events) log.add(event);
+    changed();
+  };
+
+  /** Turns core's refusal to sign something into a sentence for the user. */
+  const authoring = <T>(make: () => T): T => {
+    try {
+      return make();
+    } catch (error) {
+      if (error instanceof AuthoringError) throw new Error(AUTHORING_MESSAGES[error.code] ?? `Not allowed: ${error.code}`);
+      throw error;
+    }
+  };
+
+  const person = (publicKey: PublicKey): Person => {
+    const print = fingerprint(publicKey);
+    return {
+      publicKey,
+      name: log.profile(publicKey)?.event.name ?? `Unknown (${print.slice(0, 9)})`,
+      fingerprint: print,
+      isMe: publicKey === identity?.publicKey,
+    };
+  };
+
+  const circleView = (circle: StoredCircle): CircleView => ({
+    id: circle.id,
+    name: circle.name,
+    members: log.members(circle.id).map(person).sort(byName),
+  });
+
+  const myCircles = (): StoredCircle[] => [...circleKeys.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+  /** Everyone in any of my circles, other than me. */
+  const peers = (): Set<PublicKey> => {
+    const all = new Set<PublicKey>();
+    for (const circle of circleKeys.keys()) for (const member of log.members(circle)) all.add(member);
+    if (identity) all.delete(identity.publicKey);
+    return all;
+  };
+
+  /** Messages to someone are encrypted with the key of a circle we are both in. */
+  const sharedCircle = (other: PublicKey): StoredCircle => {
+    const circle = myCircles().find((c) => log.members(c.id).includes(other));
+    if (!circle) throw new Error(`You and ${person(other).name} are not in a circle together.`);
+    return circle;
+  };
+
+  /**
+   * My name, so a recipient who has never synced with me still sees who is
+   * writing. Invites also carry my membership; handshakes leave it out to keep
+   * a first-time handover inside a single QR code.
+   */
+  const introduction = (circle?: CircleId): SignedEvent[] => {
+    const me = requireIdentity().publicKey;
+    const profile = log.profile(me);
+    const join = circle && log.joinEvents(circle).find((e) => e.event.author === me);
+    return [...(profile ? [profile] : []), ...(join ? [join] : [])];
+  };
+
+  // Identities created before profiles existed have a name on disk but none in the log.
+  if (identity && stored && !log.profile(identity.publicKey)) {
+    await commit(updateProfile(identity, undefined, stored.displayName, deps.now()));
+  }
+
+  const session: Session = {
+    profile: derived(() => (identity ? person(identity.publicKey) : null)),
+    tools: derived(() => log.views().filter((v) => v.owner === identity?.publicKey).sort(byToolName)),
+    borrowed: derived(() =>
+      log
+        .views()
+        .filter((v) => v.owner !== identity?.publicKey && v.current?.holder === identity?.publicKey)
+        .sort(byToolName),
+    ),
+    catalog: derived(() => {
+      const visible = peers();
+      const byOwner = new Map<PublicKey, ToolView[]>();
+      for (const view of log.views()) {
+        if (!visible.has(view.owner) || view.listing === 'retired') continue;
+        byOwner.set(view.owner, [...(byOwner.get(view.owner) ?? []), view]);
+      }
+      return [...byOwner]
+        .map(([owner, tools]) => ({ owner: person(owner), tools: tools.sort(byToolName) }))
+        .sort((a, b) => byName(a.owner, b.owner));
+    }),
+    circles: derived(() => myCircles().map(circleView)),
     persistence,
     skippedEvents: skipped,
+
+    person: (publicKey) => (version(), person(publicKey)),
+    tool: (id) => (version(), log.view(id)),
+
+    recipients(tool) {
+      const me = identity?.publicKey;
+      if (!me || tool.current?.holder !== me) return [];
+      const reachable = peers();
+      if (tool.owner === me) return [...reachable].map(person).sort(byName);
+      // A borrower can hand it back to the owner or to anyone earlier in the loan chain.
+      const back = new Set<PublicKey>([tool.owner, ...tool.current.loans.map((l) => l.holder)]);
+      back.delete(me);
+      return [...back].filter((p) => reachable.has(p)).map(person);
+    },
 
     async createIdentity(displayName) {
       // Started before any await: some browsers only grant this during the user's click.
@@ -94,8 +264,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       const created = generateIdentity();
       await store.saveIdentity({ secretKey: created.secretKey, displayName: name, createdAt: deps.now() });
       identity = created;
-      setProfile(toProfile(created, name));
-      setTools(mine());
+      await commit(updateProfile(created, undefined, name, deps.now()));
       setPersistence(await persisting);
     },
 
@@ -104,11 +273,159 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     },
 
     async editTool(tool, details) {
-      const view = log.view(tool);
-      if (!view) throw new Error('That tool no longer exists.');
-      await commit(updateTool(requireIdentity(), view, { ...clean(details), listing: details.listing }, deps.now()));
+      const view = requireTool(tool);
+      await commit(
+        authoring(() => updateTool(requireIdentity(), view, { ...clean(details), listing: details.listing }, deps.now())),
+      );
+    },
+
+    async reclaim(tool, outcome) {
+      const view = requireTool(tool);
+      await commit(authoring(() => reclaimTool(requireIdentity(), view, { outcome }, deps.now())));
+    },
+
+    async createCircle(name) {
+      const me = requireIdentity();
+      const trimmed = name.trim();
+      if (trimmed.length === 0 || trimmed.length > MAX_DISPLAY_NAME) {
+        throw new Error(`Enter a circle name of 1 to ${MAX_DISPLAY_NAME} characters.`);
+      }
+      const key = newCircleKey();
+      const circle: StoredCircle = { id: circleIdOf(key), name: trimmed, key, joinedAt: deps.now() };
+      await store.saveCircle(circle);
+      circleKeys.set(circle.id, circle);
+      await commit(joinCircle(me, circle.id, deps.now()));
+      return circle.id;
+    },
+
+    async join(invite) {
+      const me = requireIdentity();
+      const circle: StoredCircle = { id: invite.circle, name: invite.name, key: invite.key, joinedAt: deps.now() };
+      await store.saveCircle(circle);
+      circleKeys.set(circle.id, circle);
+      const alreadyAnnounced = log.members(circle.id).includes(me.publicKey);
+      await commit(...invite.events, ...(alreadyAnnounced ? [] : [joinCircle(me, circle.id, deps.now())]));
+      return circle.id;
+    },
+
+    inviteMessage(id) {
+      const circle = requireCircle(id);
+      return encodeInvite({ name: circle.name, key: circle.key, events: introduction(id) });
+    },
+
+    syncMessage(id) {
+      return encodeBundle(requireCircle(id).key, { events: circleScope(log, id) });
+    },
+
+    async offer(tool, to, terms = {}) {
+      const me = requireIdentity();
+      const view = requireTool(tool);
+      sharedCircle(to);
+      const signed = authoring(() => offerTransfer(me, view, { to, ...terms }, deps.now()));
+      await commit(signed);
+      return session.offerMessage(tool, signed.id);
+    },
+
+    offerMessage(tool, offer) {
+      const pending = requireTool(tool).current?.pendingOffers.find((o) => o.id === offer);
+      if (!pending) throw new Error('That offer is no longer open.');
+      const circle = sharedCircle(pending.to);
+      return encodeBundle(circle.key, {
+        events: [...chainDependencies(log, offer), ...introduction()],
+        focus: offer,
+      });
+    },
+
+    async accept(tool, offer) {
+      const me = requireIdentity();
+      const view = requireTool(tool);
+      const from = view.current?.pendingOffers.find((o) => o.id === offer)?.from;
+      const signed = authoring(() => acceptTransfer(me, view, offer));
+      const circle = sharedCircle(from!);
+      await commit(signed);
+      return encodeBundle(circle.key, { events: [signed, ...introduction()], focus: signed.id });
+    },
+
+    requestMessage(tool, note) {
+      const me = requireIdentity();
+      const circle = sharedCircle(requireTool(tool).owner);
+      const trimmed = note.trim();
+      return encodeBundle(circle.key, {
+        events: introduction(),
+        request: signRequest(me, { tool, ts: deps.now(), ...(trimmed ? { note: trimmed } : {}) }),
+      });
+    },
+
+    async receive(bytes) {
+      const decoded = decodeMessage(bytes, (id) => circleKeys.get(id)?.key);
+      if (!decoded.ok) {
+        const messages = {
+          malformed: 'That is not a ToolLoop code.',
+          'unsupported-version': 'That code was made by a newer version of ToolLoop. Update the app and try again.',
+          'unknown-circle': 'That is for a circle you have not joined. Ask for an invite first.',
+          'cannot-decrypt': 'That code could not be read. It may be damaged.',
+        };
+        return { kind: 'error', message: messages[decoded.reason] };
+      }
+      const { message } = decoded;
+
+      if (message.kind === 'invite') {
+        return {
+          kind: 'invite',
+          invite: message,
+          from: message.events.flatMap((e) => (e.event.type === 'profile.updated' ? [e.event.name] : [])),
+          alreadyMember: circleKeys.has(message.circle),
+        };
+      }
+      if (!identity) return { kind: 'error', message: 'Create your identity first.' };
+
+      const fresh = message.events.filter((e) => !log.has(e.id));
+      if (fresh.length > 0) await commit(...fresh);
+
+      if (message.request) {
+        return {
+          kind: 'request',
+          tool: log.view(message.request.tool),
+          from: person(message.request.from),
+          request: message.request,
+        };
+      }
+
+      const focus = message.focus ? log.get(message.focus) : undefined;
+      if (focus?.event.type === 'transfer.offer') {
+        const view = log.view(focus.event.tool);
+        const from = person(focus.event.author);
+        if (!view) return { kind: 'error', message: 'This offer is for a tool this device knows nothing about.' };
+        if (view.rejected.some((r) => r.id === focus.id)) {
+          return { kind: 'error', message: `This offer from ${from.name} is not valid, so it cannot be accepted.` };
+        }
+        if (focus.event.to !== identity.publicKey) {
+          return { kind: 'error', message: `This offer is for ${person(focus.event.to).name}, not you.` };
+        }
+        if (view.orphans.includes(focus.id)) {
+          return {
+            kind: 'error',
+            message: `This device is missing part of this tool's history. Ask ${from.name} to sync with you first.`,
+          };
+        }
+        const offer = view.current?.pendingOffers.find((o) => o.id === focus.id);
+        if (!offer) return { kind: 'transferred', tool: view, holder: holderOf(view) };
+        return { kind: 'offer', tool: view, offer, from };
+      }
+      if (focus?.event.type === 'transfer.accept') {
+        const view = log.view(focus.event.tool);
+        if (!view || view.rejected.some((r) => r.id === focus.id) || view.orphans.includes(focus.id)) {
+          return { kind: 'error', message: 'That confirmation does not match any open offer on this device.' };
+        }
+        return { kind: 'transferred', tool: view, holder: holderOf(view) };
+      }
+      return { kind: 'synced', circle: circleView(requireCircle(message.circle)), added: fresh.length };
     },
   };
+
+  const holderOf = (view: ToolView): Person | null => (view.current?.holder ? person(view.current.holder) : null);
+
+  return session;
 }
 
 /** Trims text and drops optional fields left blank, since the event format has no empty strings. */
@@ -121,4 +438,12 @@ function clean(details: ToolDetails): ToolDetails {
     ...(notes ? { notes } : {}),
     ...(details.photo ? { photo: details.photo } : {}),
   };
+}
+
+function byName(a: Person, b: Person): number {
+  return a.name.localeCompare(b.name) || a.publicKey.localeCompare(b.publicKey);
+}
+
+function byToolName(a: ToolView, b: ToolView): number {
+  return a.name.localeCompare(b.name) || a.tool.localeCompare(b.tool);
 }

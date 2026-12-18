@@ -1,0 +1,94 @@
+import type { ToolId, ToolView } from '@toolloop/core';
+import { createSignal, For, Show } from 'solid-js';
+import type { Session } from '../session';
+import { whereabouts } from '../ui/format';
+import { ToolForm } from './ToolForm';
+
+const LISTING: Record<ToolView['listing'], string | null> = {
+  listed: null,
+  paused: 'Not lending right now',
+  retired: 'Retired',
+};
+
+export function ToolCard(props: { session: Session; tool: ToolView; onOpen(): void; caption?: string }) {
+  return (
+    <li>
+      <button type="button" class="tool" onClick={() => props.onOpen()}>
+        <span class="tool-main">
+          <strong>{props.tool.name}</strong>
+          <Show when={props.caption ?? props.tool.category}>{(text) => <span class="category">{text()}</span>}</Show>
+          <span class="badges">
+            <span class="badge" data-status={props.tool.status}>
+              {whereabouts(props.session, props.tool)}
+            </span>
+            <Show when={LISTING[props.tool.listing]}>
+              {(label) => (
+                <span class="badge" data-listing={props.tool.listing}>
+                  {label()}
+                </span>
+              )}
+            </Show>
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+}
+
+export function Tools(props: { session: Session; onOpen(tool: ToolId): void }) {
+  const [adding, setAdding] = createSignal(false);
+
+  return (
+    <Show
+      when={!adding()}
+      fallback={
+        <>
+          <h1>Add a tool</h1>
+          <ToolForm
+            submitLabel="Add tool"
+            onCancel={() => setAdding(false)}
+            onSubmit={async (details) => {
+              await props.session.addTool(details);
+              setAdding(false);
+            }}
+          />
+        </>
+      }
+    >
+      <div class="heading">
+        <h1>My tools</h1>
+        <button type="button" class="primary" onClick={() => setAdding(true)}>
+          Add tool
+        </button>
+      </div>
+      <Show
+        when={props.session.tools().length > 0}
+        fallback={<p class="empty">Nothing here yet. Add the tools you'd be happy to lend.</p>}
+      >
+        <ul class="tools">
+          <For each={props.session.tools()}>
+            {(tool) => <ToolCard session={props.session} tool={tool} onOpen={() => props.onOpen(tool.tool)} />}
+          </For>
+        </ul>
+      </Show>
+
+      <Show when={props.session.borrowed().length > 0}>
+        <section>
+          <h2>Borrowed by me</h2>
+          <ul class="tools">
+            <For each={props.session.borrowed()}>
+              {(tool) => (
+                <ToolCard
+                  session={props.session}
+                  tool={tool}
+                  caption={`From ${props.session.person(tool.owner).name}`}
+                  onOpen={() => props.onOpen(tool.tool)}
+                />
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+    </Show>
+  );
+}

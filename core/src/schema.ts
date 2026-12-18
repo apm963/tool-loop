@@ -1,6 +1,6 @@
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { decodeCanonical, encodeCanonical } from './codec';
-import type { EventId, PublicKey, ToolEvent } from './events';
+import type { CircleId, EventId, LogEvent, PublicKey } from './events';
 
 export class SchemaError extends Error {}
 
@@ -26,6 +26,7 @@ const K = {
   note: 15,
   rev: 16,
   listing: 17,
+  circle: 18,
 } as const;
 
 const TYPE_CODES = {
@@ -34,6 +35,8 @@ const TYPE_CODES = {
   'transfer.accept': 3,
   'owner.reclaim': 4,
   'tool.updated': 5,
+  'profile.updated': 6,
+  'circle.joined': 7,
 } as const;
 const LISTING_CODES = { listed: 1, paused: 2, retired: 3 } as const;
 const OUTCOME_CODES = { returned: 1, lost: 2 } as const;
@@ -41,9 +44,10 @@ const OUTCOME_CODES = { returned: 1, lost: 2 } as const;
 const MAX_NAME = 100;
 const MAX_CATEGORY = 40;
 const MAX_NOTES = 500;
+export const MAX_DISPLAY_NAME = 40;
 
 /** Encodes and validates. Throws SchemaError rather than produce bytes `decodePayload` would refuse. */
-export function encodePayload(event: ToolEvent): Uint8Array {
+export function encodePayload(event: LogEvent): Uint8Array {
   const f = new Map<number, unknown>([
     [K.v, FORMAT_VERSION],
     [K.type, TYPE_CODES[event.type]],
@@ -91,13 +95,22 @@ export function encodePayload(event: ToolEvent): Uint8Array {
       optional(K.photo, event.photo === undefined ? undefined : bytes(event.photo));
       f.set(K.listing, LISTING_CODES[event.listing]);
       break;
+    case 'profile.updated':
+      f.set(K.ts, event.ts);
+      f.set(K.rev, event.rev);
+      f.set(K.name, event.name);
+      break;
+    case 'circle.joined':
+      f.set(K.circle, bytes(event.circle));
+      f.set(K.ts, event.ts);
+      break;
   }
   const encoded = encodeCanonical(f);
   decodePayload(encoded);
   return encoded;
 }
 
-export function decodePayload(payload: Uint8Array): ToolEvent {
+export function decodePayload(payload: Uint8Array): LogEvent {
   let raw: unknown;
   try {
     raw = decodeCanonical(payload);
@@ -110,7 +123,7 @@ export function decodePayload(payload: Uint8Array): ToolEvent {
   if (r.uint(K.v) !== FORMAT_VERSION) throw new SchemaError('unsupported version');
   const type = r.uint(K.type);
   const author = r.hex(K.author, 32) as PublicKey;
-  let event: ToolEvent;
+  let event: LogEvent;
   switch (type) {
     case TYPE_CODES['tool.created']:
       event = {
@@ -168,6 +181,18 @@ export function decodePayload(payload: Uint8Array): ToolEvent {
         ...r.opt('photo', K.photo, () => r.hex(K.photo, 32)),
         listing: r.code(K.listing, LISTING_CODES),
       };
+      break;
+    case TYPE_CODES['profile.updated']:
+      event = {
+        type: 'profile.updated',
+        author,
+        ts: r.uint(K.ts),
+        rev: r.uint(K.rev) || r.fail(K.rev, 'expected a revision of 1 or more'),
+        name: r.text(K.name, MAX_DISPLAY_NAME),
+      };
+      break;
+    case TYPE_CODES['circle.joined']:
+      event = { type: 'circle.joined', author, circle: r.hex(K.circle, 16) as CircleId, ts: r.uint(K.ts) };
       break;
     default:
       throw new SchemaError(`unknown event type ${type}`);

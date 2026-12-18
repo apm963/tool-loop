@@ -1,9 +1,10 @@
 import { encodeSigned, type SignedEvent } from '@toolloop/core';
-import { DIFFERENT_IDENTITY, sameKey, type Store, type StoredIdentity } from './store';
+import { DIFFERENT_IDENTITY, sameKey, type Store, type StoredCircle, type StoredIdentity } from './store';
 
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const META = 'meta';
 const EVENTS = 'events';
+const CIRCLES = 'circles';
 const IDENTITY_KEY = 'identity';
 
 interface EventRow {
@@ -56,12 +57,28 @@ export class IndexedDbStore implements Store {
     await committed(tx);
   }
 
+  async loadCircles(): Promise<StoredCircle[]> {
+    const tx = (await this.open()).transaction(CIRCLES, 'readonly');
+    const rows = await result<StoredCircle[]>(tx.objectStore(CIRCLES).getAll());
+    return rows.map((row) => ({ ...row, key: new Uint8Array(row.key) }));
+  }
+
+  async saveCircle(circle: StoredCircle): Promise<void> {
+    const tx = (await this.open()).transaction(CIRCLES, 'readwrite');
+    tx.objectStore(CIRCLES).put({ ...circle });
+    await committed(tx);
+  }
+
   private open(): Promise<IDBDatabase> {
     this.db ??= new Promise((resolve, reject) => {
       const request = this.factory.open(this.name, DB_VERSION);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore(META);
-        request.result.createObjectStore(EVENTS, { keyPath: 'id' });
+      request.onupgradeneeded = (event) => {
+        // Each step runs only for databases older than it, so existing data is kept.
+        if (event.oldVersion < 1) {
+          request.result.createObjectStore(META);
+          request.result.createObjectStore(EVENTS, { keyPath: 'id' });
+        }
+        if (event.oldVersion < 2) request.result.createObjectStore(CIRCLES, { keyPath: 'id' });
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);

@@ -1,4 +1,5 @@
 import { checkPersistence, IndexedDbStore, requestPersistence } from '@toolloop/storage';
+import { fromLink } from '@toolloop/transport';
 import { render } from 'solid-js/web';
 import { App } from './App';
 import { openSession } from './session';
@@ -6,13 +7,18 @@ import './styles.css';
 
 const root = document.getElementById('root')!;
 
+// A link someone sent carries its message after the '#'. Take it, then clear
+// it from the address bar so a reload or a shared screenshot does not repeat it.
+const initialMessage = fromLink(location.hash) ?? undefined;
+if (initialMessage) history.replaceState(null, '', location.pathname + location.search);
+
 try {
   const session = await openSession(new IndexedDbStore(), {
     now: () => Date.now(),
     checkPersistence,
     requestPersistence,
   });
-  render(() => <App session={session} />, root);
+  render(() => <App session={session} {...(initialMessage ? { initialMessage } : {})} />, root);
 } catch (error) {
   // Typically private browsing with IndexedDB disabled. Without storage there is nothing useful to show.
   console.error(error);

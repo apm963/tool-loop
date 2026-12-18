@@ -22,8 +22,8 @@ describe('reduceTool', () => {
     const w = new World();
     const drill = w.tool(alice, 'Drill');
     const saw = w.tool(alice, 'Saw');
-    expect(reduceTool(drill, w.log.events())?.name).toBe('Drill');
-    expect(reduceTool(saw, [w.log.get(drill)!])).toBeNull();
+    expect(reduceTool(drill, [...w.log.eventsOf(drill), ...w.log.eventsOf(saw)])?.name).toBe('Drill');
+    expect(reduceTool(saw, w.log.eventsOf(drill))).toBeNull();
   });
 });
 

@@ -1,10 +1,10 @@
-import { createTool, generateIdentity, updateTool, EventLog, encodeSigned } from '@toolloop/core';
+import { circleIdOf, createTool, encodeSigned, EventLog, generateIdentity, newCircleKey, updateTool } from '@toolloop/core';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
 import { IndexedDbStore } from '../src/indexeddb';
 import { openLog } from '../src/load';
 import { MemoryStore } from '../src/memory';
-import type { Store, StoredIdentity } from '../src/store';
+import type { Store, StoredCircle, StoredIdentity } from '../src/store';
 
 const me = generateIdentity();
 const stored: StoredIdentity = { secretKey: me.secretKey, displayName: 'Adam', createdAt: 123 };
@@ -58,6 +58,18 @@ describe.each(implementations)('%s', (_name, make) => {
     );
   });
 
+  it('keeps circles across a reopen and replaces one saved again', async () => {
+    const open = make();
+    const key = newCircleKey();
+    const circle: StoredCircle = { id: circleIdOf(key), name: 'Elm Street', key, joinedAt: 5 };
+    expect(await open().loadCircles()).toEqual([]);
+    await open().saveCircle(circle);
+    await open().saveCircle({ ...circle, name: 'Elm St' });
+    const loaded = await open().loadCircles();
+    expect(loaded).toEqual([{ ...circle, name: 'Elm St' }]);
+    expect(loaded[0]?.key).toBeInstanceOf(Uint8Array);
+  });
+
   it('accepts an empty append', async () => {
     const store = make()();
     await store.appendEvents([]);
@@ -90,10 +102,42 @@ describe('openLog', () => {
       saveIdentity: async () => {},
       appendEvents: async () => {},
       loadEvents: async () => [wire, corrupt],
+      loadCircles: async () => [],
+      saveCircle: async () => {},
     };
     const opened = await openLog(store);
     expect(opened.skipped).toBe(1);
     expect(opened.log.size).toBe(1);
+  });
+});
+
+describe('IndexedDbStore upgrade', () => {
+  it('keeps the identity and events of a database created before circles existed', async () => {
+    const idb = new IDBFactory();
+    const tool = createTool(me, { name: 'Drill' }, { now: 1 });
+    // Build a version-1 database by hand, as Phase 2 created it.
+    await new Promise<void>((resolve, reject) => {
+      const request = idb.open('test', 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('meta');
+        request.result.createObjectStore('events', { keyPath: 'id' });
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const tx = request.result.transaction(['meta', 'events'], 'readwrite');
+        tx.objectStore('meta').put(stored, 'identity');
+        tx.objectStore('events').put({ id: tool.id, wire: encodeSigned(tool) });
+        tx.oncomplete = () => {
+          request.result.close();
+          resolve();
+        };
+      };
+    });
+
+    const store = new IndexedDbStore('test', idb);
+    expect(await store.loadIdentity()).toEqual(stored);
+    expect(await store.loadEvents()).toHaveLength(1);
+    expect(await store.loadCircles()).toEqual([]);
   });
 });
 

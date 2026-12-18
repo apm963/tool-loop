@@ -7,15 +7,10 @@ Reasons for the choices here are in `DECISIONS.md`.
 1. **Core.** Identity, signed events, validation, reducer, fork detection, `tool.updated`.
 2. **Storage and minimal UI.** IndexedDB store, create identity, add and edit tools, inventory, installable offline PWA.
 
+3. **Circles and the loan handshake.** Create and join circles by invite; catalog of members' tools; loan and return between two devices by QR, link or file; owner reclaim and dispute display; borrow requests; a full (undiffed) circle sync.
+
 ## Next
 
-3. **Circles and the loan handshake.**
-   - Create a circle; invite by QR or link.
-   - Join flow ends with a sync against an existing member, because an invite cannot carry the circle's log.
-   - Share tools into circles; display names reach other members.
-   - Loan and return between two devices by QR, and by link.
-   - **Borrow request:** from a tool in someone's catalog, send the owner a signed "can I borrow this?" link (tool, who is asking, optional dates and note). It is a message, not a log event: it changes no custody. Opening it offers the owner a pre-filled loan offer.
-   - Catalog screen: every listed tool in my circles, grouped by owner, with status.
 4. **Gossip, history, backup.**
    - Heads-based reconciliation on every exchange.
    - An explicit "sync with this person" action (link, file or multi-frame QR), since a loan QR has too little room to carry a catalog.
@@ -28,6 +23,8 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 ## Not scheduled
 
+- Per-tool or per-circle visibility; leaving a circle or removing a member.
+- Keeping received borrow requests in an inbox.
 - Photo thumbnails. The event format has the field; capture, resize and blob sync are not built.
 - Editing the display name.
 - Multiple devices per identity.

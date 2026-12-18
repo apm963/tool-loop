@@ -106,6 +106,45 @@ It is saved beside the key and not signed into any event. How names reach other 
 
 `app/test/app.test.tsx` renders into jsdom and drives it with a few local helpers. The production build is additionally driven in headless Chrome by hand before a phase is called done; that script is not in the repo yet.
 
+## 23. Circles: a key, and a member list built from announcements (2026-12-18)
+
+A circle is a random 32-byte key plus a name. Its ID is a hash of the key, so messages can say which circle they are for without revealing the key. Holding the key is what grants access. The member list is the set of people who have published a signed `circle.joined` event for that ID.
+
+Consequences: an invite is a bearer secret (anyone who sees it can join), and nobody can be removed; the only remedy is a new circle. Both are stated in the UI's invite text.
+
+## 24. Tools are shared by ownership, not per tool (2026-12-18)
+
+A circle's contents are derived, with no extra event: its joins, its members' profiles, and every event of every tool *owned* by a member (`circleScope`). So a person's whole inventory is visible to all their circles, except tools they mark retired. A tool sub-lent into a circle its owner is not in stays invisible there. Per-tool or per-circle visibility would need a new owner-signed event; not built.
+
+## 25. Messages: invites in the clear, everything else encrypted to a circle (2026-12-18)
+
+Devices exchange two kinds of message (`core/src/message.ts`), independent of transport:
+
+- **Invite**: circle name and key plus the inviter's name and membership. Not encrypted; it *is* the key.
+- **Bundle**: signed events, optionally a "focus" event (the offer to review, the acceptance to record) or a borrow request. Encrypted with XChaCha20-Poly1305 under the circle key (`@noble/ciphers` 2.5.0), with the circle ID bound in as associated data. XChaCha's 24-byte nonce makes random nonces safe.
+
+Every event inside a bundle is still verified individually; ones that fail are dropped and counted. A bundle does not say who sent it: authenticity comes from the signed events inside, and any member can relay anything.
+
+## 26. A handover carries its own proof (2026-12-18)
+
+An offer message includes everything needed to validate it from nothing: the tool's creation, latest details, and the full chain the offer builds on (`chainDependencies`), plus the giver's name. A receiver who has never synced can still check it. Cost: the message grows with the tool's history (about 415 bytes per past loan), so old tools need multi-frame QR or a link until Phase 4 lets the giver send only what the receiver lacks. A first handover fits one QR code; that is asserted in a test.
+
+## 27. Borrow requests are signed messages, not log events (2026-12-18)
+
+They change no custody, so they are not stored or gossiped. Opening one offers the owner a pre-filled loan. They are not kept after the screen is closed.
+
+## 28. Transports: Base45 QR frames, fragment links, files (2026-12-18)
+
+- QR: `qr` 0.7.2 (zero dependencies, same author as the noble libraries) for both drawing and camera decoding. Frames are 600 bytes with a 7-byte header (version, checksum, index, total), Base45-encoded for QR alphanumeric mode. Multi-frame codes simply cycle; no fountain coding.
+- Link: payload in the URL fragment, capped at 2000 characters. The app clears it from the address bar on launch.
+- File: the raw message bytes with a `.toolloop` extension, for anything too long for a link.
+
+The app always offers link and file, and QR whenever the message fits in 255 frames. There is no shared `Transport` interface yet: all three just carry `Uint8Array` messages. Live sync (Phase 6) will add the first stateful one.
+
+## 29. Display names are signed `profile.updated` events (2026-12-18)
+
+Last-writer-wins like tool details. Identities created in Phase 2 get one published automatically on next launch. Unknown people are shown by fingerprint prefix. Supersedes decision 21.
+
 ## Planned, not yet built
 
-Recorded in the approved plan; each gets an entry here when implemented: QR budget of 600 bytes per frame with Base45; git-style heads reconciliation; XChaCha20-Poly1305 for circle and backup encryption; "move, not multi-device" for new phones; STUN-only live sync.
+Recorded in the approved plan; each gets an entry here when implemented: git-style heads reconciliation; encrypted backup; "move, not multi-device" for new phones; STUN-only live sync.

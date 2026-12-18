@@ -1,8 +1,11 @@
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import type {
+  CircleId,
+  CircleJoined,
   EventId,
   Listing,
   OwnerReclaim,
+  ProfileUpdated,
   PublicKey,
   SignedEvent,
   ToolCreated,
@@ -43,6 +46,28 @@ export function createTool(
     ts: opts.now,
     nonce: bytesToHex(opts.nonce ?? randomBytes(16)),
   };
+  return signEvent(event, identity.secretKey);
+}
+
+/** Publishes a display name. `current` is the profile being replaced, if any. */
+export function updateProfile(
+  identity: Identity,
+  current: SignedEvent<ProfileUpdated> | undefined,
+  name: string,
+  now: number,
+): SignedEvent<ProfileUpdated> {
+  const event: ProfileUpdated = {
+    type: 'profile.updated',
+    author: identity.publicKey,
+    ts: now,
+    rev: (current?.event.rev ?? 0) + 1,
+    name,
+  };
+  return signEvent(event, identity.secretKey);
+}
+
+export function joinCircle(identity: Identity, circle: CircleId, now: number): SignedEvent<CircleJoined> {
+  const event: CircleJoined = { type: 'circle.joined', author: identity.publicKey, circle, ts: now };
   return signEvent(event, identity.secretKey);
 }
 

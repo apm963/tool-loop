@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { decodeCanonical, encodeCanonical } from '../src/codec';
-import type { EventId, OwnerReclaim, ToolCreated, ToolEvent, ToolUpdated, TransferAccept, TransferOffer } from '../src/events';
+import type {
+  CircleId,
+  CircleJoined,
+  EventId,
+  LogEvent,
+  OwnerReclaim,
+  ProfileUpdated,
+  ToolCreated,
+  ToolUpdated,
+  TransferAccept,
+  TransferOffer,
+} from '../src/events';
 import { decodePayload, encodePayload, SchemaError } from '../src/schema';
 import { alice, bob } from './helpers';
 
@@ -50,8 +61,16 @@ const updated: ToolUpdated = {
   listing: 'paused',
 };
 
+const profile: ProfileUpdated = { type: 'profile.updated', author: alice.publicKey, ts: 8, rev: 2, name: 'Alice' };
+const joined: CircleJoined = {
+  type: 'circle.joined',
+  author: alice.publicKey,
+  circle: 'c1'.repeat(16) as CircleId,
+  ts: 9,
+};
+
 /** Decode to the raw integer-keyed map, let the test tamper with it, re-encode. */
-function tamper(event: ToolEvent, change: (fields: Map<number, unknown>) => void): Uint8Array {
+function tamper(event: LogEvent, change: (fields: Map<number, unknown>) => void): Uint8Array {
   const fields = rawFields(encodePayload(event));
   change(fields);
   return encodeCanonical(fields);
@@ -62,7 +81,7 @@ function rawFields(bytes: Uint8Array): Map<number, unknown> {
 }
 
 // Wire keys, duplicated here on purpose: changing them is a format break.
-const K = { v: 0, type: 1, author: 2, tool: 3, prev: 4, ts: 5, nonce: 6, name: 7, to: 11, due: 12, allowReshare: 13, outcome: 14, rev: 16, listing: 17 };
+const K = { v: 0, type: 1, author: 2, tool: 3, prev: 4, ts: 5, nonce: 6, name: 7, to: 11, due: 12, allowReshare: 13, outcome: 14, rev: 16, listing: 17, circle: 18 };
 
 describe('schema', () => {
   it.each([
@@ -71,6 +90,8 @@ describe('schema', () => {
     ['transfer.accept', accept],
     ['owner.reclaim', reclaim],
     ['tool.updated', updated],
+    ['profile.updated', profile],
+    ['circle.joined', joined],
   ])('round-trips %s', (_name, event) => {
     expect(decodePayload(encodePayload(event))).toEqual(event);
   });
@@ -101,7 +122,7 @@ describe('schema', () => {
     expect(rawFields(encodePayload(accept)).has(K.ts)).toBe(false);
   });
 
-  it.each<[string, ToolEvent, (f: Map<number, unknown>) => void]>([
+  it.each<[string, LogEvent, (f: Map<number, unknown>) => void]>([
     ['unknown version', created, (f) => f.set(K.v, 2)],
     ['unknown type', created, (f) => f.set(K.type, 9)],
     ['unknown field', created, (f) => f.set(40, 1)],
@@ -141,6 +162,11 @@ describe('schema', () => {
     ['update missing listing', updated, (f) => f.delete(K.listing)],
     ['update missing tool', updated, (f) => f.delete(K.tool)],
     ['update with a prev', updated, (f) => f.set(K.prev, new Uint8Array(32))],
+    ['profile with revision 0', profile, (f) => f.set(K.rev, 0)],
+    ['profile with an over-long name', profile, (f) => f.set(K.name, 'x'.repeat(41))],
+    ['profile with a tool field', profile, (f) => f.set(K.tool, new Uint8Array(32))],
+    ['join with a circle id of the wrong length', joined, (f) => f.set(K.circle, new Uint8Array(32))],
+    ['join without a circle', joined, (f) => f.delete(K.circle)],
     ['reclaim with malformed prev entry', reclaim, (f) => f.set(K.prev, [new Uint8Array(3)])],
   ])('rejects %s', (_name, event, change) => {
     expect(() => decodePayload(tamper(event, change))).toThrow(SchemaError);

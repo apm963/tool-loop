@@ -1,6 +1,6 @@
 import type { Persistence } from '@toolloop/storage';
 import { Show } from 'solid-js';
-import type { Profile, Session } from '../session';
+import type { Person, Session } from '../session';
 
 const PERSISTENCE: Record<Persistence, string> = {
   persistent: 'This browser has agreed not to clear ToolLoop\'s data on its own.',
@@ -9,10 +9,10 @@ const PERSISTENCE: Record<Persistence, string> = {
   unsupported: 'This browser gives no guarantee about keeping ToolLoop\'s data.',
 };
 
-export function You(props: { session: Session; profile: Profile }) {
+export function You(props: { session: Session; profile: Person }) {
   return (
     <>
-      <h1>{props.profile.displayName}</h1>
+      <h1>{props.profile.name}</h1>
 
       <section>
         <h2>Your fingerprint</h2>

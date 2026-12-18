@@ -4,6 +4,8 @@ export type PublicKey = string & { readonly __brand: 'PublicKey' };
 export type EventId = string & { readonly __brand: 'EventId' };
 /** A tool is identified by the ID of its `tool.created` event. */
 export type ToolId = EventId;
+/** Lowercase hex of a circle's 16-byte ID, which is derived from its key. */
+export type CircleId = string & { readonly __brand: 'CircleId' };
 
 export interface ToolCreated {
   type: 'tool.created';
@@ -79,7 +81,31 @@ export interface OwnerReclaim {
 export type ChainEvent = TransferOffer | TransferAccept | OwnerReclaim;
 export type ToolEvent = ToolCreated | ToolUpdated | ChainEvent;
 
-export interface SignedEvent<E extends ToolEvent = ToolEvent> {
+/** A user's display name. Last-writer-wins on `rev`, like `tool.updated`. */
+export interface ProfileUpdated {
+  type: 'profile.updated';
+  author: PublicKey;
+  ts: number;
+  rev: number;
+  name: string;
+}
+
+/**
+ * Announces that the author is a member of a circle. A circle's member list is
+ * the set of people who have announced this; holding the circle key is what
+ * actually grants access.
+ */
+export interface CircleJoined {
+  type: 'circle.joined';
+  author: PublicKey;
+  circle: CircleId;
+  ts: number;
+}
+
+export type SocialEvent = ProfileUpdated | CircleJoined;
+export type LogEvent = ToolEvent | SocialEvent;
+
+export interface SignedEvent<E extends LogEvent = LogEvent> {
   id: EventId;
   /** Canonical CBOR of the event. These exact bytes are what is signed, hashed, stored and forwarded. */
   payload: Uint8Array;
@@ -87,6 +113,10 @@ export interface SignedEvent<E extends ToolEvent = ToolEvent> {
   event: E;
 }
 
-export function toolOf(signed: SignedEvent): ToolId {
+export function isToolEvent(signed: SignedEvent): signed is SignedEvent<ToolEvent> {
+  return signed.event.type !== 'profile.updated' && signed.event.type !== 'circle.joined';
+}
+
+export function toolOf(signed: SignedEvent<ToolEvent>): ToolId {
   return signed.event.type === 'tool.created' ? signed.id : signed.event.tool;
 }

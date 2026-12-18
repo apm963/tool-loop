@@ -2,4 +2,4 @@ export { IndexedDbStore } from './indexeddb';
 export { openLog } from './load';
 export { MemoryStore } from './memory';
 export { checkPersistence, requestPersistence, type Persistence } from './persistence';
-export type { Store, StoredIdentity } from './store';
+export type { Store, StoredCircle, StoredIdentity } from './store';

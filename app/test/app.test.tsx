@@ -1,36 +1,46 @@
 import { MemoryStore } from '@toolloop/storage';
+import { toLink } from '@toolloop/transport';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
-import { openSession } from '../src/session';
+import { openSession, type Session } from '../src/session';
+
+const deps = {
+  now: () => 1_700_000_000_000,
+  checkPersistence: async () => 'best-effort' as const,
+  requestPersistence: async () => 'best-effort' as const,
+};
 
 let dispose: (() => void) | undefined;
 
-async function mount(store = new MemoryStore()) {
+/** Renders the app against a store, as a launch (or relaunch) of the PWA would. */
+async function mount(store = new MemoryStore(), initialMessage?: Uint8Array) {
   dispose?.();
   document.body.innerHTML = '';
-  const session = await openSession(store, {
-    now: () => 1_700_000_000_000,
-    checkPersistence: async () => 'best-effort',
-    requestPersistence: async () => 'best-effort',
-  });
-  dispose = render(() => <App session={session} />, document.body);
-  return store;
+  const session = await openSession(store, deps);
+  dispose = render(() => <App session={session} {...(initialMessage ? { initialMessage } : {})} />, document.body);
+  return { store, session };
+}
+
+/** A second device that exists only as a session, standing in for a friend's phone. */
+async function friend(name: string): Promise<Session> {
+  const session = await openSession(new MemoryStore(), deps);
+  await session.createIdentity(name);
+  return session;
 }
 
 const text = () => document.body.textContent ?? '';
+const seen = (expected: string | RegExp) => vi.waitFor(() => expect(text()).toMatch(expected));
 
 function button(label: string): HTMLButtonElement {
-  const found = [...document.querySelectorAll('button')].find(
-    (b) => b.textContent?.trim() === label || b.getAttribute('aria-label') === label,
-  );
+  const found = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(label));
   if (!found) throw new Error(`no button "${label}" in: ${text()}`);
   return found;
 }
 
 function field<T extends HTMLElement = HTMLInputElement>(name: string): T {
   const found = document.querySelector<T>(`[name="${name}"]`);
-  if (!found) throw new Error(`no field "${name}"`);
+  if (!found) throw new Error(`no field "${name}" in: ${text()}`);
   return found;
 }
 
@@ -50,57 +60,60 @@ function submit() {
   document.querySelector('form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
 }
 
+async function onboard(name: string) {
+  type('displayName', name);
+  submit();
+  await seen('Nothing here yet');
+}
+
+/** Feeds a message in the way a user would paste a link on the Scan screen. */
+async function pasteLink(message: Uint8Array) {
+  button('Scan').click();
+  await seen('paste a link');
+  type('link', `Here: ${toLink('https://example.test/app/', message)}`);
+  submit();
+}
+
 afterEach(() => {
   dispose?.();
   dispose = undefined;
 });
 
-describe('app', () => {
+describe('inventory', () => {
   it('walks from first launch to an inventory that survives a restart', async () => {
-    const store = await mount();
-
-    // First launch: onboarding, with the no-recovery warning up front.
+    const { store } = await mount();
     expect(text()).toContain('Your identity lives only on this device');
-    type('displayName', 'Adam');
-    submit();
-    await vi.waitFor(() => expect(text()).toContain('Nothing here yet'));
+    await onboard('Adam');
 
-    // Add a tool.
     button('Add tool').click();
     type('name', 'Cordless drill');
     type('category', 'Power tools');
     type('notes', 'Two batteries');
     submit();
-    await vi.waitFor(() => expect(text()).toContain('Cordless drill'));
-    expect(text()).toContain('Power tools');
-    expect(text()).toContain('Two batteries');
+    await seen('Cordless drill');
     expect(text()).toContain('At home');
-    expect(text()).not.toContain('Not lending right now');
 
-    // Edit it: rename and pause lending.
-    button('Edit Cordless drill').click();
+    // Open it, rename it and pause lending.
+    button('Cordless drill').click();
+    expect(text()).toContain('Two batteries');
+    button('Edit details').click();
     expect(field('name').value).toBe('Cordless drill');
-    expect(field<HTMLSelectElement>('listing').value).toBe('listed');
     type('name', 'Cordless drill (18V)');
     choose('listing', 'paused');
     submit();
-    await vi.waitFor(() => expect(text()).toContain('Cordless drill (18V)'));
+    await seen('Cordless drill (18V)');
+    button('← Back').click();
     expect(text()).toContain('Not lending right now');
     expect(document.querySelectorAll('.tool')).toHaveLength(1);
 
-    // Profile screen.
     button('You').click();
-    expect(text()).toContain('Adam');
     expect(text()).toMatch(/[0-9a-f]{4}(-[0-9a-f]{4}){3}/);
     expect(text()).toContain('There is no backup yet');
 
-    // Restart against the same storage: straight to the inventory, edits intact.
     await mount(store);
     expect(text()).not.toContain('Create my identity');
     expect(text()).toContain('Cordless drill (18V)');
     expect(text()).toContain('Not lending right now');
-    button('Edit Cordless drill (18V)').click();
-    expect(field<HTMLSelectElement>('listing').value).toBe('paused');
   });
 
   it('keeps the user on the form when the name is blank', async () => {
@@ -110,15 +123,119 @@ describe('app', () => {
     await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/name/));
     expect(text()).toContain('Create my identity');
   });
+});
 
-  it('cancels adding a tool without creating one', async () => {
+describe('circles and lending', () => {
+  it('creates a circle and shows an invite as a QR code', async () => {
     await mount();
-    type('displayName', 'Adam');
+    await onboard('Adam');
+    button('Circles').click();
+    expect(text()).toContain('You are not in any circles');
+    button('New circle').click();
+    type('circleName', 'Elm Street');
     submit();
-    await vi.waitFor(() => button('Add tool'));
-    button('Add tool').click();
-    type('name', 'Saw');
-    button('Cancel').click();
-    expect(text()).toContain('Nothing here yet');
+    await seen('Adam (you)');
+    button('Invite someone').click();
+    expect(document.querySelector('.qr svg path')?.getAttribute('d')).toMatch(/^M\d/);
+    expect(text()).toContain('Anyone who gets this can join');
+    expect(button('Send as link')).toBeTruthy();
+  });
+
+  it('joins from a pasted invite link, then borrows and returns a tool', async () => {
+    const alice = await friend('Alice');
+    await alice.addTool({ name: 'Ladder' });
+    const ladder = alice.tools()[0]!.tool;
+    const circle = await alice.createCircle('Elm Street');
+
+    const { session: me } = await mount();
+    await onboard('Bob');
+
+    // Join.
+    await pasteLink(alice.inviteMessage(circle));
+    await seen('Join “Elm Street”');
+    expect(text()).toContain('Invited by Alice');
+    button('Join circle').click();
+    await seen("You're in");
+    expect(document.querySelector('.qr svg')).toBeTruthy();
+    button('Done').click();
+
+    // Sync both ways, then the catalog shows Alice's ladder.
+    await alice.receive(me.syncMessage(circle));
+    await pasteLink(alice.syncMessage(circle));
+    await seen('Synced with “Elm Street”');
+    button('Done').click();
+    button('Browse').click();
+    expect(text()).toContain('Alice');
+    expect(text()).toContain('Ladder');
+
+    // Alice offers it; Bob accepts and is shown a confirmation to hand back.
+    await pasteLink(await alice.offer(ladder, me.profile()!.publicKey, { due: 1_700_600_000_000 }));
+    await seen('Alice is handing you');
+    expect(text()).toContain('Ladder');
+    expect(text()).toContain('Due back by');
+    button('Accept').click();
+    await seen('Accepted. Show this to Alice');
+    button('Done').click();
+    await seen('Borrowed by me');
+    expect(text()).toContain('From Alice');
+    expect(text()).toMatch(/With you, due/);
+
+    // Return it.
+    button('Ladder').click();
+    expect(text()).toContain('Belongs to Alice');
+    button('Return this').click();
+    expect(field<HTMLSelectElement>('to').selectedOptions[0]?.textContent).toBe('Alice');
+    submit();
+    await seen('Ask Alice to scan this');
+    expect(document.querySelector('.qr svg')).toBeTruthy();
+  });
+
+  it('turns a borrow request into a pre-filled loan', async () => {
+    const { session: me } = await mount();
+    await onboard('Adam');
+    await me.addTool({ name: 'Drill' });
+    const circle = await me.createCircle('Elm Street');
+    const bob = await friend('Bob');
+    const invite = await bob.receive(me.inviteMessage(circle));
+    if (invite.kind !== 'invite') throw new Error('expected invite');
+    await bob.join(invite.invite);
+    await me.receive(bob.syncMessage(circle));
+    await bob.receive(me.syncMessage(circle));
+
+    await pasteLink(bob.requestMessage(me.tools()[0]!.tool, 'For Saturday?'));
+    await seen('Bob would like to borrow');
+    expect(text()).toContain('For Saturday?');
+    button('Lend it to them').click();
+    await seen('Lend Drill');
+    expect(field<HTMLSelectElement>('to').selectedOptions[0]?.textContent).toBe('Bob');
+    submit();
+    await seen('Ask Bob to scan this');
+    button('Done').click();
+    await seen('Waiting for Bob to accept');
+  });
+
+  it('opens a link the app was launched with, once there is an identity', async () => {
+    const alice = await friend('Alice');
+    const circle = await alice.createCircle('Elm Street');
+    await mount(new MemoryStore(), alice.inviteMessage(circle));
+    expect(text()).toContain('Create my identity');
+    type('displayName', 'Bob');
+    submit();
+    await seen('Join “Elm Street”');
+  });
+
+  it('explains a code it cannot use', async () => {
+    const alice = await friend('Alice');
+    const circle = await alice.createCircle('Private');
+    await mount();
+    await onboard('Eve');
+    await pasteLink(alice.syncMessage(circle));
+    await seen('circle you have not joined');
+    button('Done').click();
+    button('Scan').click();
+    await seen('paste a link');
+    type('link', 'no link here');
+    submit();
+    await seen('does not contain a ToolLoop link');
   });
 });

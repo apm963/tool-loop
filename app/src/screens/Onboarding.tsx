@@ -1,7 +1,7 @@
 import { createSignal, Show } from 'solid-js';
 import { MAX_DISPLAY_NAME, type Session } from '../session';
 
-export function Onboarding(props: { session: Session }) {
+export function Onboarding(props: { session: Session; onCreated?(): void }) {
   const [name, setName] = createSignal('');
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
@@ -12,6 +12,7 @@ export function Onboarding(props: { session: Session }) {
     setError('');
     try {
       await props.session.createIdentity(name());
+      props.onCreated?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);

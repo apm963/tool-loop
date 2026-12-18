@@ -1,4 +1,14 @@
-import type { ChainEvent, EventId, Listing, PublicKey, SignedEvent, ToolId, ToolUpdated, TransferOffer } from './events';
+import type {
+  ChainEvent,
+  EventId,
+  Listing,
+  PublicKey,
+  SignedEvent,
+  ToolEvent,
+  ToolId,
+  ToolUpdated,
+  TransferOffer,
+} from './events';
 import { applyTransfer, atHome, LOST, validateOffer, type Custody, type LoanLink, type OfferRejection } from './rules';
 
 export type RejectReason =
@@ -58,8 +68,8 @@ export interface ToolView {
  *
  * Returns null when the tool's `tool.created` event is not among them.
  */
-export function reduceTool(tool: ToolId, events: Iterable<SignedEvent>): ToolView | null {
-  let root: SignedEvent | undefined;
+export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolEvent>>): ToolView | null {
+  let root: SignedEvent<ToolEvent> | undefined;
   const chain: SignedEvent<ChainEvent>[] = [];
   const updates: SignedEvent<ToolUpdated>[] = [];
   for (const e of events) {

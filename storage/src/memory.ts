@@ -1,10 +1,11 @@
-import { encodeSigned, type EventId, type SignedEvent } from '@toolloop/core';
-import { DIFFERENT_IDENTITY, sameKey, type Store, type StoredIdentity } from './store';
+import { encodeSigned, type CircleId, type EventId, type SignedEvent } from '@toolloop/core';
+import { DIFFERENT_IDENTITY, sameKey, type Store, type StoredCircle, type StoredIdentity } from './store';
 
 /** Non-durable store for tests and for running without IndexedDB. */
 export class MemoryStore implements Store {
   private identity: StoredIdentity | null = null;
   private readonly events = new Map<EventId, Uint8Array>();
+  private readonly circles = new Map<CircleId, StoredCircle>();
 
   async loadIdentity(): Promise<StoredIdentity | null> {
     return this.identity && { ...this.identity };
@@ -23,5 +24,13 @@ export class MemoryStore implements Store {
     for (const event of events) {
       if (!this.events.has(event.id)) this.events.set(event.id, encodeSigned(event));
     }
+  }
+
+  async loadCircles(): Promise<StoredCircle[]> {
+    return [...this.circles.values()].map((circle) => ({ ...circle }));
+  }
+
+  async saveCircle(circle: StoredCircle): Promise<void> {
+    this.circles.set(circle.id, { ...circle });
   }
 }

@@ -1,10 +1,18 @@
-import type { SignedEvent } from '@toolloop/core';
+import type { CircleId, SignedEvent } from '@toolloop/core';
 
 export interface StoredIdentity {
   /** 32-byte Ed25519 seed, stored unencrypted. Anything that can read this origin's storage can read it. */
   secretKey: Uint8Array;
   displayName: string;
   createdAt: number;
+}
+
+export interface StoredCircle {
+  id: CircleId;
+  name: string;
+  /** The circle's shared secret, stored unencrypted like the identity key. */
+  key: Uint8Array;
+  joinedAt: number;
 }
 
 /**
@@ -19,6 +27,9 @@ export interface Store {
   loadEvents(): Promise<Uint8Array[]>;
   /** Stores events, ignoring any already present. Resolves once they are durable. */
   appendEvents(events: SignedEvent[]): Promise<void>;
+  loadCircles(): Promise<StoredCircle[]>;
+  /** Adds a circle, or replaces the stored one with the same id. */
+  saveCircle(circle: StoredCircle): Promise<void>;
 }
 
 export function sameKey(a: Uint8Array, b: Uint8Array): boolean {

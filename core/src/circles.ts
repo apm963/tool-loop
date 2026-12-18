@@ -1,0 +1,71 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, concatBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import type { CircleId, EventId, SignedEvent, ToolEvent } from './events';
+import type { EventLog } from './log';
+
+export const CIRCLE_KEY_LENGTH = 32;
+
+/** A fresh random key. Whoever holds it can read and write everything in the circle. */
+export function newCircleKey(): Uint8Array {
+  return randomBytes(CIRCLE_KEY_LENGTH);
+}
+
+/**
+ * A circle's ID is a hash of its key, so it can be sent in the clear to say
+ * "this is for circle X" without revealing the key.
+ */
+export function circleIdOf(key: Uint8Array): CircleId {
+  const digest = sha256(concatBytes(utf8ToBytes('toolloop/v1/circle-id'), key));
+  return bytesToHex(digest.slice(0, 16)) as CircleId;
+}
+
+/**
+ * Everything a member of a circle is entitled to: who has joined, their
+ * names, and every event of every tool owned by a member.
+ *
+ * A tool is shared by ownership, not by who holds it: a tool sub-lent into a
+ * circle its owner is not in does not become visible to that circle.
+ */
+export function circleScope(log: EventLog, circle: CircleId): SignedEvent[] {
+  const members = new Set(log.members(circle));
+  const events: SignedEvent[] = [...log.joinEvents(circle)];
+  for (const member of members) {
+    const profile = log.profile(member);
+    if (profile) events.push(profile);
+  }
+  for (const view of log.views()) {
+    if (members.has(view.owner)) events.push(...log.eventsOf(view.tool));
+  }
+  return events;
+}
+
+/**
+ * The events someone needs in order to check an event on a tool's chain
+ * themselves: the tool's creation and details, and everything the event
+ * builds on, back to the start.
+ */
+export function chainDependencies(log: EventLog, id: EventId): SignedEvent<ToolEvent>[] {
+  const start = log.get(id);
+  if (!start || start.event.type === 'profile.updated' || start.event.type === 'circle.joined') return [];
+  const tool = start.event.type === 'tool.created' ? start.id : start.event.tool;
+  const all = new Map(log.eventsOf(tool).map((e) => [e.id, e]));
+
+  const needed = new Map<EventId, SignedEvent<ToolEvent>>();
+  const queue: EventId[] = [id, tool];
+  for (let i = 0; i < queue.length; i++) {
+    const event = all.get(queue[i]!);
+    if (!event || needed.has(event.id)) continue;
+    needed.set(event.id, event);
+    if (event.event.type === 'owner.reclaim') queue.push(...event.event.prev);
+    else if (event.event.type === 'transfer.offer' || event.event.type === 'transfer.accept') queue.push(event.event.prev);
+  }
+  // Details are last-writer-wins, so only the newest update matters.
+  let latest: SignedEvent<ToolEvent> | undefined;
+  for (const e of all.values()) {
+    if (e.event.type !== 'tool.updated') continue;
+    const best = latest?.event.type === 'tool.updated' ? latest.event.rev : 0;
+    if (e.event.rev > best || (e.event.rev === best && latest && e.id > latest.id)) latest = e;
+  }
+  if (latest) needed.set(latest.id, latest);
+  return [...needed.values()];
+}

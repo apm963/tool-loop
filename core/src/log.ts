@@ -1,19 +1,34 @@
-import { toolOf, type EventId, type SignedEvent, type ToolId } from './events';
+import {
+  isToolEvent,
+  toolOf,
+  type CircleId,
+  type CircleJoined,
+  type EventId,
+  type ProfileUpdated,
+  type PublicKey,
+  type SignedEvent,
+  type ToolEvent,
+  type ToolId,
+} from './events';
 import { reduceTool, type ToolView } from './reducer';
 import { isVerified, openEvent, type OpenFailure } from './sign';
 
 export type AddWireResult = { ok: true; added: boolean; event: SignedEvent } | { ok: false; reason: OpenFailure };
 
 /**
- * An in-memory, grow-only set of verified events, indexed by tool.
+ * An in-memory, grow-only set of verified events.
  *
  * Any verified event is kept, whether or not it can be applied yet, so events
- * may arrive in any order. All state is derived on demand by `reduceTool`.
+ * may arrive in any order. All state is derived from the set, on demand.
  */
 export class EventLog {
   private readonly byId = new Map<EventId, SignedEvent>();
-  private readonly byTool = new Map<ToolId, SignedEvent[]>();
+  private readonly byTool = new Map<ToolId, SignedEvent<ToolEvent>[]>();
   private readonly viewCache = new Map<ToolId, ToolView | null>();
+  /** The winning profile per person: highest rev, then highest id. */
+  private readonly profiles = new Map<PublicKey, SignedEvent<ProfileUpdated>>();
+  /** One join announcement per member per circle: the one with the lowest id, so every device keeps the same one. */
+  private readonly joins = new Map<CircleId, Map<PublicKey, SignedEvent<CircleJoined>>>();
 
   get size(): number {
     return this.byId.size;
@@ -24,11 +39,28 @@ export class EventLog {
     if (!isVerified(event)) throw new Error('EventLog only accepts verified events; use addWire for untrusted bytes');
     if (this.byId.has(event.id)) return false;
     this.byId.set(event.id, event);
-    const tool = toolOf(event);
-    const events = this.byTool.get(tool);
-    if (events) events.push(event);
-    else this.byTool.set(tool, [event]);
-    this.viewCache.delete(tool);
+
+    if (isToolEvent(event)) {
+      const tool = toolOf(event);
+      const events = this.byTool.get(tool);
+      if (events) events.push(event);
+      else this.byTool.set(tool, [event]);
+      this.viewCache.delete(tool);
+    } else if (event.event.type === 'profile.updated') {
+      const profile = event as SignedEvent<ProfileUpdated>;
+      const current = this.profiles.get(profile.event.author);
+      const wins =
+        !current ||
+        profile.event.rev > current.event.rev ||
+        (profile.event.rev === current.event.rev && profile.id > current.id);
+      if (wins) this.profiles.set(profile.event.author, profile);
+    } else {
+      const join = event as SignedEvent<CircleJoined>;
+      let members = this.joins.get(join.event.circle);
+      if (!members) this.joins.set(join.event.circle, (members = new Map()));
+      const current = members.get(join.event.author);
+      if (!current || join.id < current.id) members.set(join.event.author, join);
+    }
     return true;
   }
 
@@ -49,6 +81,11 @@ export class EventLog {
 
   events(): SignedEvent[] {
     return [...this.byId.values()];
+  }
+
+  /** Every event held for a tool, applied or not. */
+  eventsOf(tool: ToolId): SignedEvent<ToolEvent>[] {
+    return [...(this.byTool.get(tool) ?? [])];
   }
 
   /** Tools whose `tool.created` event is known. */
@@ -76,5 +113,25 @@ export class EventLog {
       .filter(([tool]) => this.view(tool) === null)
       .flatMap(([, events]) => events.map((e) => e.id))
       .sort();
+  }
+
+  /** The event carrying a person's current display name, if they have published one. */
+  profile(person: PublicKey): SignedEvent<ProfileUpdated> | undefined {
+    return this.profiles.get(person);
+  }
+
+  /** The circles this log has seen anyone join. */
+  circleIds(): CircleId[] {
+    return [...this.joins.keys()].sort();
+  }
+
+  /** Who has announced membership of a circle, sorted by key. */
+  members(circle: CircleId): PublicKey[] {
+    return [...(this.joins.get(circle)?.keys() ?? [])].sort();
+  }
+
+  /** One join announcement per member of a circle. */
+  joinEvents(circle: CircleId): SignedEvent<CircleJoined>[] {
+    return [...(this.joins.get(circle)?.values() ?? [])];
   }
 }

@@ -1,31 +1,113 @@
-import { createSignal, Show } from 'solid-js';
-import { Inventory } from './screens/Inventory';
+import type { PublicKey, ToolId } from '@toolloop/core';
+import { createSignal, For, Match, Show, Switch } from 'solid-js';
+import { Browse, BorrowRequest } from './screens/Browse';
+import { Circles } from './screens/Circles';
 import { Onboarding } from './screens/Onboarding';
+import { ToolDetail } from './screens/ToolDetail';
+import { Tools } from './screens/Tools';
 import { You } from './screens/You';
-import type { Session } from './session';
+import type { Incoming, Session } from './session';
+import { IncomingView } from './ui/IncomingView';
+import { Receive } from './ui/Receive';
 
-export function App(props: { session: Session }) {
-  const [screen, setScreen] = createSignal<'tools' | 'you'>('tools');
+type Route =
+  | { name: 'tools' | 'browse' | 'circles' | 'you' | 'scan' }
+  | { name: 'tool'; tool: ToolId; lendTo?: PublicKey; from: 'tools' | 'browse' }
+  | { name: 'request'; tool: ToolId }
+  | { name: 'incoming'; incoming: Incoming };
+
+const TABS = [
+  ['tools', 'My tools'],
+  ['browse', 'Browse'],
+  ['circles', 'Circles'],
+  ['you', 'You'],
+] as const;
+
+export function App(props: { session: Session; initialMessage?: Uint8Array }) {
+  const [route, setRoute] = createSignal<Route>({ name: 'tools' });
+  const go = (name: 'tools' | 'browse' | 'circles' | 'you' | 'scan') => setRoute({ name });
+
+  const receive = async (message: Uint8Array) => {
+    setRoute({ name: 'incoming', incoming: await props.session.receive(message) });
+  };
+
+  // A link opened before onboarding waits until there is an identity to receive it.
+  let pending = props.initialMessage;
+  const takePending = () => {
+    const message = pending;
+    pending = undefined;
+    if (message) void receive(message);
+  };
+  if (props.session.profile()) takePending();
+
+  const tab = () => {
+    const current = route();
+    return current.name === 'tool' ? current.from : current.name;
+  };
 
   return (
-    <Show when={props.session.profile()} fallback={<Onboarding session={props.session} />}>
+    <Show when={props.session.profile()} fallback={<Onboarding session={props.session} onCreated={takePending} />}>
       {(profile) => (
         <>
           <header class="bar">
             <span class="brand">ToolLoop</span>
-            <nav>
-              <button type="button" aria-pressed={screen() === 'tools'} onClick={() => setScreen('tools')}>
-                My tools
-              </button>
-              <button type="button" aria-pressed={screen() === 'you'} onClick={() => setScreen('you')}>
-                You
-              </button>
-            </nav>
+            <button type="button" class="primary" onClick={() => go('scan')}>
+              Scan
+            </button>
           </header>
+          <nav class="tabs">
+            <For each={TABS}>
+              {([name, label]) => (
+                <button type="button" aria-pressed={tab() === name} onClick={() => go(name)}>
+                  {label}
+                </button>
+              )}
+            </For>
+          </nav>
           <main class="page">
-            <Show when={screen() === 'tools'} fallback={<You session={props.session} profile={profile()} />}>
-              <Inventory session={props.session} />
-            </Show>
+            <Switch>
+              <Match when={route().name === 'tools'}>
+                <Tools session={props.session} onOpen={(tool) => setRoute({ name: 'tool', tool, from: 'tools' })} />
+              </Match>
+              <Match when={route().name === 'browse'}>
+                <Browse session={props.session} onOpen={(tool) => setRoute({ name: 'tool', tool, from: 'browse' })} />
+              </Match>
+              <Match when={route().name === 'circles'}>
+                <Circles session={props.session} onScan={() => go('scan')} />
+              </Match>
+              <Match when={route().name === 'you'}>
+                <You session={props.session} profile={profile()} />
+              </Match>
+              <Match when={route().name === 'scan'}>
+                <h1>Scan</h1>
+                <p class="muted">Point the camera at a ToolLoop code on someone else's screen.</p>
+                <Receive onMessage={(message) => void receive(message)} />
+              </Match>
+              <Match when={route().name === 'tool' && (route() as Extract<Route, { name: 'tool' }>)} keyed>
+                {(r) => (
+                  <ToolDetail
+                    session={props.session}
+                    tool={r.tool}
+                    {...(r.lendTo ? { lendTo: r.lendTo } : {})}
+                    onBack={() => go(r.from)}
+                    onRequest={(tool) => setRoute({ name: 'request', tool })}
+                  />
+                )}
+              </Match>
+              <Match when={route().name === 'request' && (route() as Extract<Route, { name: 'request' }>)} keyed>
+                {(r) => <BorrowRequest session={props.session} tool={r.tool} onDone={() => go('browse')} />}
+              </Match>
+              <Match when={route().name === 'incoming' && (route() as Extract<Route, { name: 'incoming' }>)} keyed>
+                {(r) => (
+                  <IncomingView
+                    session={props.session}
+                    incoming={r.incoming}
+                    onDone={() => go('tools')}
+                    onLend={(tool, lendTo) => setRoute({ name: 'tool', tool, lendTo, from: 'tools' })}
+                  />
+                )}
+              </Match>
+            </Switch>
           </main>
         </>
       )}

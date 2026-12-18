@@ -2,7 +2,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { decodeCanonical, encodeCanonical } from './codec';
-import type { EventId, SignedEvent, ToolEvent } from './events';
+import type { EventId, LogEvent, SignedEvent } from './events';
 import { decodePayload, encodePayload } from './schema';
 
 /**
@@ -25,12 +25,12 @@ export function eventId(payload: Uint8Array): EventId {
   return bytesToHex(sha256(payload)) as EventId;
 }
 
-export function signEvent<E extends ToolEvent>(event: E, secretKey: Uint8Array): SignedEvent<E> {
+export function signEvent<E extends LogEvent>(event: E, secretKey: Uint8Array): SignedEvent<E> {
   if (bytesToHex(ed25519.getPublicKey(secretKey)) !== event.author) {
     throw new Error('event author does not match the signing key');
   }
   const payload = encodePayload(event);
-  const sig = ed25519.sign(concatBytes(DOMAIN, payload), secretKey);
+  const sig = signBytes(DOMAIN, payload, secretKey);
   // Re-decode so `event` is exactly what any other device will read from the bytes.
   const signed: SignedEvent<E> = { id: eventId(payload), payload, sig, event: decodePayload(payload) as E };
   verified.add(signed);
@@ -59,26 +59,31 @@ export function openEvent(wire: Uint8Array): OpenResult {
     return { ok: false, reason: 'malformed' };
   }
 
-  let event: ToolEvent;
+  let event: LogEvent;
   try {
     event = decodePayload(payload);
   } catch {
     return { ok: false, reason: 'schema' };
   }
-  if (!verifySignature(payload, sig, hexToBytes(event.author))) return { ok: false, reason: 'bad-signature' };
+  if (!verifyBytes(DOMAIN, payload, sig, hexToBytes(event.author))) return { ok: false, reason: 'bad-signature' };
 
   const signed: SignedEvent = { id: eventId(payload), payload, sig, event };
   verified.add(signed);
   return { ok: true, event: signed };
 }
 
-function verifySignature(payload: Uint8Array, sig: Uint8Array, publicKey: Uint8Array): boolean {
+/** Signs `domain || message`. Every kind of signed thing gets its own domain. */
+export function signBytes(domain: Uint8Array, message: Uint8Array, secretKey: Uint8Array): Uint8Array {
+  return ed25519.sign(concatBytes(domain, message), secretKey);
+}
+
+export function verifyBytes(domain: Uint8Array, message: Uint8Array, sig: Uint8Array, publicKey: Uint8Array): boolean {
   try {
     // zip215: false selects strict RFC 8032 verification.
-    return ed25519.verify(sig, concatBytes(DOMAIN, payload), publicKey, { zip215: false });
+    return ed25519.verify(sig, concatBytes(domain, message), publicKey, { zip215: false });
   } catch {
     // Defensive: noble 2.5.0 returns false for bad keys of the right length, but
-    // openEvent promises never to throw on untrusted input.
+    // callers promise never to throw on untrusted input.
     return false;
   }
 }
