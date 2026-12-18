@@ -1,6 +1,6 @@
 import type { ToolId, ToolView } from '@toolloop/core';
 import { createSignal, For, Show } from 'solid-js';
-import type { Session } from '../session';
+import type { Session, WaitingOffer } from '../session';
 import { whereabouts } from '../ui/format';
 import { ToolForm } from './ToolForm';
 
@@ -40,7 +40,7 @@ export function ToolCard(props: { session: Session; tool: ToolView; onOpen(): vo
   );
 }
 
-export function Tools(props: { session: Session; onOpen(tool: ToolId): void }) {
+export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onReview(offer: WaitingOffer): void }) {
   const [adding, setAdding] = createSignal(false);
 
   return (
@@ -65,6 +65,25 @@ export function Tools(props: { session: Session; onOpen(tool: ToolId): void }) {
           <strong>You have no backup.</strong>
           <p>If this device is lost or its browser data cleared, your identity goes with it. Make a backup under “You”.</p>
         </div>
+      </Show>
+      <Show when={props.session.waiting().length > 0}>
+        <section class="waiting">
+          <h2>Waiting for you</h2>
+          <ul class="tools">
+            <For each={props.session.waiting()}>
+              {(waiting) => (
+                <li>
+                  <button type="button" class="tool" onClick={() => props.onReview(waiting)}>
+                    <span class="tool-main">
+                      <strong>{waiting.tool.name}</strong>
+                      <span class="category">{waiting.from.name} wants to hand this to you. Tap to review.</span>
+                    </span>
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
       </Show>
       <div class="heading">
         <h1>My tools</h1>

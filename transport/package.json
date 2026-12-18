@@ -10,7 +10,8 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "qr": "0.7.2"
+    "qr": "0.7.2",
+    "trystero": "0.27.0"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "5.1.2",

@@ -20,6 +20,16 @@ export function circleIdOf(key: Uint8Array): CircleId {
 }
 
 /**
+ * Where a circle's members meet for live sync: a room name and a password for
+ * the rendezvous service, both derived from the circle key. The service sees
+ * the room name; it cannot work back to the key, the circle ID or the password.
+ */
+export function liveRoomOf(key: Uint8Array): { roomId: string; password: string } {
+  const derive = (label: string) => bytesToHex(sha256(concatBytes(utf8ToBytes(`toolloop/v1/${label}`), key)));
+  return { roomId: derive('live-room').slice(0, 32), password: derive('live-password') };
+}
+
+/**
  * Everything a member of a circle is entitled to: who has joined, their
  * names, and every event of every tool owned by a member.
  *

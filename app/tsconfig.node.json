@@ -5,5 +5,5 @@
     "types": ["node"],
     "allowImportingTsExtensions": true
   },
-  "include": ["build", "vite.config.ts"]
+  "include": ["build", "vite.config.ts", "../transport/src/relays.ts"]
 }

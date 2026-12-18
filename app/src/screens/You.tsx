@@ -61,6 +61,26 @@ export function You(props: { session: Session; profile: Person }) {
         </Show>
       </section>
 
+      <Show when={props.session.live().available}>
+        <section>
+          <h2>Live sync</h2>
+          <label class="check">
+            <input
+              type="checkbox"
+              name="liveSync"
+              checked={props.session.live().enabled}
+              onChange={(e) => void props.session.setLive(e.currentTarget.checked)}
+            />
+            <span>Sync automatically with circle members who are online</span>
+          </label>
+          <p class="muted">
+            When on, ToolLoop uses public relay servers to find your circle members' devices, then connects to them
+            directly. The relays cannot read anything you share, but they and your circle members' devices can see
+            your internet address. It will not connect on every network; scanning codes always works.
+          </p>
+        </section>
+      </Show>
+
       <section>
         <h2>Backup</h2>
         <p>

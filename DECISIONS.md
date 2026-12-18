@@ -181,6 +181,23 @@ The owner's lend form has a "they may lend it on" checkbox. A borrower of such a
 
 A sub-loan can go into a circle the owner is not in. The offer carries the owner's name, and a circle's shared scope now includes the names of anyone who appears in its members' tool histories, so the owner sees who has the tool after syncing with the borrower. The outside holder's circle and own tools are not shared. Amends decision 24.
 
-## Planned, not yet built
+## 37. Live sync: Trystero 0.27.0 over Nostr relays, STUN only, off by default (2026-12-18)
 
-Recorded in the approved plan; gets an entry here when implemented: STUN-only live sync.
+Members who are online at once find each other through public Nostr relays and then talk directly over WebRTC (`transport/src/live.ts`). Choices:
+
+- **Off by default.** Turning it on reveals the device's IP address to the relays and to circle members' devices. The setting says so.
+- **Room and password are derived from the circle key** (`liveRoomOf`), separately from the circle ID, so relays see only an unlinkable hash. Trystero encrypts signalling with the password.
+- **No persistent network identity** (`identity: 'none'`), so relays cannot link a device across sessions or circles.
+- **An explicit list of five relays** (`transport/src/relays.ts`) rather than Trystero's built-in thirty, because the CSP must name every host. A sixth was dropped during testing when it returned 503, which is the expected state of public relays.
+- **No TURN.** Pairs of devices behind carrier NAT will not connect. Acceptable because live sync is a convenience; everything works without it.
+- **Loaded on demand.** Trystero is a separate 150 kB chunk fetched only when live sync is first switched on.
+
+Verified in Chrome between two browser profiles on one machine. Not yet tried between real phones on different networks.
+
+## 38. Live sync runs the same exchange as manual sync (2026-12-18)
+
+No new protocol: on a peer joining, send them a summary; on learning anything new, send everyone present a summary; on receiving one, reply if either side is behind (`app/src/live.ts`). Messages are the same encrypted bundles as over QR, so a relay or network attacker gains nothing a QR eavesdropper would not. Lost messages only delay things until the next change. Replies to any one peer are capped at 30 a minute so a broken peer cannot start a storm.
+
+## 39. Offers can be accepted from a list (2026-12-18)
+
+An offer is an ordinary event, so it reaches its recipient through any sync, live or manual. The app lists open offers addressed to you under "Waiting for you". With live sync on at both ends, a loan can therefore be arranged remotely with no codes exchanged. The QR/link handover remains for when a sync has not happened.

@@ -358,6 +358,39 @@ describe('circles and lending', () => {
     await seen('Ask Carol to scan this');
   });
 
+  it('lists offers that arrived by sync and lets them be accepted from the list', async () => {
+    const alice = await friend('Alice');
+    await alice.addTool({ name: 'Ladder' });
+    const circle = await alice.createCircle('Elm Street');
+    const { session: me } = await mount();
+    await onboard('Bob');
+    const invite = await me.receive(alice.inviteMessage(circle));
+    if (invite.kind !== 'invite') throw new Error('expected invite');
+    await me.join(invite.invite);
+    await alice.receive(me.syncMessage(circle));
+    await alice.offer(alice.tools()[0]!.tool, me.profile()!.publicKey);
+    // The offer reaches Bob as part of an ordinary sync, not as a handover code.
+    const reply = await alice.receive(me.syncMessage(circle));
+    if (reply.kind !== 'synced' || !reply.reply) throw new Error('expected reply');
+    await me.receive(reply.reply);
+
+    await seen('Waiting for you');
+    button('Ladder').click();
+    await seen('Alice is handing you');
+    button('Accept').click();
+    await seen('Accepted');
+    button('Done').click();
+    await seen('Borrowed by me');
+    expect(text()).not.toContain('Waiting for you');
+  });
+
+  it('offers a live sync switch only where live sync is possible', async () => {
+    await mount();
+    await onboard('Adam');
+    button('You').click();
+    expect(text()).not.toContain('Live sync');
+  });
+
   it('explains a code it cannot use', async () => {
     const alice = await friend('Alice');
     const circle = await alice.createCircle('Private');

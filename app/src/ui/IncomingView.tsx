@@ -125,7 +125,7 @@ export function IncomingView(props: {
                           const message = await props.session.accept(incoming().tool.tool, incoming().offer.id);
                           setReply({
                             message,
-                            hint: `Accepted. Show this to ${incoming().from.name} to finish, so their app knows too.`,
+                            hint: `Accepted. Show this to ${incoming().from.name} to finish, so their app knows too. If you both have live sync on, it will reach them without it.`,
                             fileName: 'toolloop-accepted',
                           });
                         })

@@ -13,9 +13,10 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 5. **Re-share UI.** Owners can allow lending on; borrowers can lend on with a due date; loan chains are shown; sub-loans can cross into circles the owner is not in.
 
+6. **Live sync.** Optional automatic sync between members who are online, over Trystero (Nostr relays plus WebRTC); presence counts; offers can be accepted from a list without exchanging codes.
+
 ## Next
 
-6. **Live sync.** Trystero over WebRTC, optional.
 7. **Capacitor wrappers.**
 
 ## Not scheduled
@@ -30,4 +31,6 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 - Whether iOS Safari and the Home Screen app share storage. Needs an HTTPS deploy.
 - Whether iOS grants persistent storage to the installed app.
-- Safe link length through WhatsApp and SMS (Phase 3).
+- Safe link length through WhatsApp and SMS.
+- Live sync between phones on different networks, including mobile data.
+- Camera scanning on iOS Safari and Android Chrome (only verified in desktop Chrome with a simulated camera).

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { joinCircle, updateProfile, updateTool } from '../src/author';
-import { chainDependencies, circleIdOf, circleScope, newCircleKey } from '../src/circles';
+import { chainDependencies, circleIdOf, circleScope, liveRoomOf, newCircleKey } from '../src/circles';
 import { unseal, seal } from '../src/envelope';
 import { EventLog } from '../src/log';
 import { alice, bob, carol, dave, World } from './helpers';
@@ -16,6 +16,18 @@ describe('circle keys', () => {
     expect(other).toHaveLength(32);
     expect(circleIdOf(other)).not.toBe(circle);
     expect(circle).not.toContain('0707');
+  });
+});
+
+describe('live room', () => {
+  it('derives a stable room and password that reveal neither the key nor the circle id', () => {
+    const room = liveRoomOf(key);
+    expect(liveRoomOf(key)).toEqual(room);
+    expect(liveRoomOf(newCircleKey())).not.toEqual(room);
+    expect(room.roomId).toMatch(/^[0-9a-f]{32}$/);
+    expect(room.password).toMatch(/^[0-9a-f]{64}$/);
+    expect(room.roomId).not.toBe(circle);
+    expect(room.password.startsWith(room.roomId)).toBe(false);
   });
 });
 

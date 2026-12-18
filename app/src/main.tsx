@@ -1,5 +1,5 @@
 import { checkPersistence, IndexedDbStore, requestPersistence } from '@toolloop/storage';
-import { fromLink } from '@toolloop/transport';
+import { fromLink, joinTrystero } from '@toolloop/transport';
 import { render } from 'solid-js/web';
 import { App } from './App';
 import { openSession } from './session';
@@ -18,6 +18,8 @@ try {
     checkPersistence,
     requestPersistence,
     restart: () => location.reload(),
+    // Needs WebRTC. Without it the setting is simply not offered.
+    ...('RTCPeerConnection' in globalThis ? { joinLive: joinTrystero } : {}),
   });
   render(() => <App session={session} {...(initialMessage ? { initialMessage } : {})} />, root);
 } catch (error) {

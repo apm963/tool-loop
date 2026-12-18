@@ -1,5 +1,13 @@
 import { encodeSigned, type SignedEvent } from '@toolloop/core';
-import { DIFFERENT_IDENTITY, sameKey, type Store, type StoredCircle, type StoredIdentity } from './store';
+import {
+  DEFAULT_SETTINGS,
+  DIFFERENT_IDENTITY,
+  sameKey,
+  type Settings,
+  type Store,
+  type StoredCircle,
+  type StoredIdentity,
+} from './store';
 
 const DB_VERSION = 2;
 const META = 'meta';
@@ -7,6 +15,7 @@ const EVENTS = 'events';
 const CIRCLES = 'circles';
 const IDENTITY_KEY = 'identity';
 const BACKUP_KEY = 'lastBackupAt';
+const SETTINGS_KEY = 'settings';
 
 interface EventRow {
   id: string;
@@ -67,6 +76,19 @@ export class IndexedDbStore implements Store {
   async saveCircle(circle: StoredCircle): Promise<void> {
     const tx = (await this.open()).transaction(CIRCLES, 'readwrite');
     tx.objectStore(CIRCLES).put({ ...circle });
+    await committed(tx);
+  }
+
+  async loadSettings(): Promise<Settings> {
+    const tx = (await this.open()).transaction(META, 'readonly');
+    const saved = await result<Partial<Settings> | undefined>(tx.objectStore(META).get(SETTINGS_KEY));
+    // Spread over the defaults so settings added in later versions get a value.
+    return { ...DEFAULT_SETTINGS, ...saved };
+  }
+
+  async saveSettings(settings: Settings): Promise<void> {
+    const tx = (await this.open()).transaction(META, 'readwrite');
+    tx.objectStore(META).put({ ...settings }, SETTINGS_KEY);
     await committed(tx);
   }
 

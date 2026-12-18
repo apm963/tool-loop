@@ -15,6 +15,13 @@ export interface StoredCircle {
   joinedAt: number;
 }
 
+export interface Settings {
+  /** Whether this device connects to other members over the internet when they are online. Off unless turned on. */
+  liveSync: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = { liveSync: false };
+
 /**
  * Durable storage for one device. Holds the identity and the raw signed
  * events; everything else is derived from those on load.
@@ -30,6 +37,8 @@ export interface Store {
   loadCircles(): Promise<StoredCircle[]>;
   /** Adds a circle, or replaces the stored one with the same id. */
   saveCircle(circle: StoredCircle): Promise<void>;
+  loadSettings(): Promise<Settings>;
+  saveSettings(settings: Settings): Promise<void>;
   /** When a backup was last exported from this device, or null if never. */
   lastBackupAt(): Promise<number | null>;
   recordBackup(at: number): Promise<void>;

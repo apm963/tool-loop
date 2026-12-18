@@ -394,6 +394,14 @@ blockquote {
   outline-offset: 2px;
 }
 
+.waiting {
+  margin: 0 0 1.25rem;
+}
+
+.waiting .tool {
+  border-color: var(--accent);
+}
+
 .badge[data-overdue] {
   border-color: var(--danger);
   background: var(--danger);

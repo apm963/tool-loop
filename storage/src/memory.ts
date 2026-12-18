@@ -1,5 +1,13 @@
 import { encodeSigned, type CircleId, type EventId, type SignedEvent } from '@toolloop/core';
-import { DIFFERENT_IDENTITY, sameKey, type Store, type StoredCircle, type StoredIdentity } from './store';
+import {
+  DEFAULT_SETTINGS,
+  DIFFERENT_IDENTITY,
+  sameKey,
+  type Settings,
+  type Store,
+  type StoredCircle,
+  type StoredIdentity,
+} from './store';
 
 /** Non-durable store for tests and for running without IndexedDB. */
 export class MemoryStore implements Store {
@@ -7,6 +15,7 @@ export class MemoryStore implements Store {
   private readonly events = new Map<EventId, Uint8Array>();
   private readonly circles = new Map<CircleId, StoredCircle>();
   private backupAt: number | null = null;
+  private settings: Settings = DEFAULT_SETTINGS;
 
   async loadIdentity(): Promise<StoredIdentity | null> {
     return this.identity && { ...this.identity };
@@ -35,6 +44,14 @@ export class MemoryStore implements Store {
     this.circles.set(circle.id, { ...circle });
   }
 
+  async loadSettings(): Promise<Settings> {
+    return { ...this.settings };
+  }
+
+  async saveSettings(settings: Settings): Promise<void> {
+    this.settings = { ...settings };
+  }
+
   async lastBackupAt(): Promise<number | null> {
     return this.backupAt;
   }
@@ -48,5 +65,6 @@ export class MemoryStore implements Store {
     this.events.clear();
     this.circles.clear();
     this.backupAt = null;
+    this.settings = DEFAULT_SETTINGS;
   }
 }

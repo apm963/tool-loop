@@ -70,6 +70,15 @@ describe.each(implementations)('%s', (_name, make) => {
     expect(loaded[0]?.key).toBeInstanceOf(Uint8Array);
   });
 
+  it('keeps settings across a reopen, defaulting to live sync off', async () => {
+    const open = make();
+    expect(await open().loadSettings()).toEqual({ liveSync: false });
+    await open().saveSettings({ liveSync: true });
+    expect(await open().loadSettings()).toEqual({ liveSync: true });
+    await open().clear();
+    expect(await open().loadSettings()).toEqual({ liveSync: false });
+  });
+
   it('remembers when the last backup was made', async () => {
     const open = make();
     expect(await open().lastBackupAt()).toBeNull();
@@ -127,6 +136,8 @@ describe('openLog', () => {
       loadEvents: async () => [wire, corrupt],
       loadCircles: async () => [],
       saveCircle: async () => {},
+      loadSettings: async () => ({ liveSync: false }),
+      saveSettings: async () => {},
       lastBackupAt: async () => null,
       recordBackup: async () => {},
       clear: async () => {},

@@ -108,6 +108,11 @@ export function Circles(props: { session: Session; onScan(): void }) {
                 <p class="category">
                   {circle.members.map((m) => (m.isMe ? `${m.name} (you)` : m.name)).join(', ')}
                 </p>
+                <Show when={circle.online !== null}>
+                  <p class="muted">
+                    Live sync: {circle.online === 0 ? 'nobody else online' : `${circle.online} other device${circle.online === 1 ? '' : 's'} online`}
+                  </p>
+                </Show>
                 <div class="actions">
                   <button type="button" onClick={() => share(circle.id, 'sync')}>
                     Sync

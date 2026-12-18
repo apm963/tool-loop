@@ -71,7 +71,11 @@ export function App(props: { session: Session; initialMessage?: Uint8Array }) {
           <main class="page">
             <Switch>
               <Match when={route().name === 'tools'}>
-                <Tools session={props.session} onOpen={(tool) => setRoute({ name: 'tool', tool, from: 'tools' })} />
+                <Tools
+                  session={props.session}
+                  onOpen={(tool) => setRoute({ name: 'tool', tool, from: 'tools' })}
+                  onReview={(waiting) => setRoute({ name: 'incoming', incoming: { kind: 'offer', ...waiting } })}
+                />
               </Match>
               <Match when={route().name === 'browse'}>
                 <Browse session={props.session} onOpen={(tool) => setRoute({ name: 'tool', tool, from: 'browse' })} />

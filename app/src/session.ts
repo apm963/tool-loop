@@ -13,6 +13,7 @@ import {
   identityFromSecret,
   isOverdue,
   joinCircle,
+  liveRoomOf,
   MAX_DISPLAY_NAME,
   newCircleKey,
   offerTransfer,
@@ -47,7 +48,8 @@ import {
   type Store,
   type StoredCircle,
 } from '@toolloop/storage';
-import { frameCount } from '@toolloop/transport';
+import { frameCount, type JoinLive } from '@toolloop/transport';
+import { startLive, type LiveSync } from './live';
 import { createSignal, type Accessor } from 'solid-js';
 
 export interface Person {
@@ -67,6 +69,15 @@ export interface CircleView {
   id: CircleId;
   name: string;
   members: Person[];
+  /** Other members' devices connected right now, or null when live sync is off. */
+  online: number | null;
+}
+
+/** An open offer addressed to this user, however it arrived. */
+export interface WaitingOffer {
+  tool: ToolView;
+  offer: PendingOffer;
+  from: Person;
 }
 
 /** What a scanned code, opened link or imported file turned out to be. */
@@ -86,6 +97,8 @@ export interface SessionDeps {
   requestPersistence(): Promise<Persistence>;
   /** Starts the app again from storage, after a restore or an erase replaced what is in it. */
   restart(): void;
+  /** How to reach other members over the internet. Leave out where live sync is unavailable. */
+  joinLive?: JoinLive;
 }
 
 /** Everything the UI can read or do. State is derived from the event log; the accessors are a view of it. */
@@ -98,6 +111,10 @@ export interface Session {
   /** Other members' tools, grouped by owner, leaving out retired ones. */
   catalog: Accessor<{ owner: Person; tools: ToolView[] }[]>;
   circles: Accessor<CircleView[]>;
+  /** Offers made to this user that they have not yet accepted. */
+  waiting: Accessor<WaitingOffer[]>;
+  /** Whether live sync can be used here at all, and whether it is switched on. */
+  live: Accessor<{ available: boolean; enabled: boolean }>;
   persistence: Accessor<Persistence>;
   /** When a backup was last exported from this device, or null if never. */
   lastBackup: Accessor<number | null>;
@@ -132,6 +149,9 @@ export interface Session {
   accept(tool: ToolId, offer: EventId): Promise<Uint8Array>;
   requestMessage(tool: ToolId, note: string): Uint8Array;
 
+  /** Turns live sync on or off. The choice is remembered. */
+  setLive(enabled: boolean): Promise<void>;
+
   /** Everything on this device, encrypted with the passphrase, as a file to keep somewhere safe. */
   backup(passphrase: string): Promise<Uint8Array>;
   /** Replaces this (empty) device's contents with a backup, then restarts. */
@@ -157,12 +177,13 @@ const AUTHORING_MESSAGES: Partial<Record<AuthoringErrorCode, string>> = {
 };
 
 export async function openSession(store: Store, deps: SessionDeps): Promise<Session> {
-  const [{ log, skipped }, stored, storedCircles, initialPersistence, initialBackup] = await Promise.all([
+  const [{ log, skipped }, stored, storedCircles, initialPersistence, initialBackup, settings] = await Promise.all([
     openLog(store),
     store.loadIdentity(),
     store.loadCircles(),
     deps.checkPersistence(),
     store.lastBackupAt(),
+    store.loadSettings(),
   ]);
 
   let identity: Identity | null = stored ? identityFromSecret(stored.secretKey) : null;
@@ -173,7 +194,14 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
   const [persistence, setPersistence] = createSignal(initialPersistence);
   const [lastBackup, setLastBackup] = createSignal(initialBackup);
   const derived = <T>(compute: () => T): Accessor<T> => () => (version(), compute());
-  const changed = () => setVersion((v) => v + 1);
+  const [liveEnabled, setLiveEnabled] = createSignal(settings.liveSync);
+  const [online, setOnline] = createSignal<ReadonlyMap<CircleId, number>>(new Map());
+  let live: LiveSync | undefined;
+
+  const changed = () => {
+    setVersion((v) => v + 1);
+    live?.announce();
+  };
 
   const requireIdentity = (): Identity => {
     if (!identity) throw new Error('Create your identity first.');
@@ -221,6 +249,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     id: circle.id,
     name: circle.name,
     members: log.members(circle.id).map(person).sort(byName),
+    online: liveEnabled() ? (online().get(circle.id) ?? 0) : null,
   });
 
   const myCircles = (): StoredCircle[] => [...circleKeys.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -278,6 +307,15 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
         .sort((a, b) => byName(a.owner, b.owner));
     }),
     circles: derived(() => myCircles().map(circleView)),
+    waiting: derived(() => {
+      const me = identity?.publicKey;
+      return log.views().flatMap((tool) =>
+        (tool.current?.pendingOffers ?? [])
+          .filter((offer) => offer.to === me)
+          .map((offer) => ({ tool, offer, from: person(offer.from) })),
+      );
+    }),
+    live: () => ({ available: deps.joinLive !== undefined, enabled: liveEnabled() }),
     persistence,
     lastBackup,
     activity: derived(() => {
@@ -322,6 +360,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       await store.saveIdentity({ secretKey: created.secretKey, displayName: name, createdAt: deps.now() });
       identity = created;
       await commit(updateProfile(created, undefined, name, deps.now()));
+      connect();
       setPersistence(await persisting);
     },
 
@@ -352,6 +391,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       await store.saveCircle(circle);
       circleKeys.set(circle.id, circle);
       await commit(joinCircle(me, circle.id, deps.now()));
+      live?.refresh();
       return circle.id;
     },
 
@@ -362,6 +402,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       circleKeys.set(circle.id, circle);
       const alreadyAnnounced = log.members(circle.id).includes(me.publicKey);
       await commit(...invite.events, ...(alreadyAnnounced ? [] : [joinCircle(me, circle.id, deps.now())]));
+      live?.refresh();
       return circle.id;
     },
 
@@ -414,6 +455,16 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       });
     },
 
+    async setLive(enabled) {
+      await store.saveSettings({ ...settings, liveSync: enabled });
+      setLiveEnabled(enabled);
+      if (enabled) connect();
+      else {
+        live?.stop();
+        live = undefined;
+      }
+    },
+
     async backup(passphrase) {
       const file = await exportBackup(store, passphrase);
       const at = deps.now();
@@ -438,6 +489,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     },
 
     async erase() {
+      live?.stop();
       await store.clear();
       deps.restart();
     },
@@ -524,6 +576,24 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     const withSummary = encodeBundle(circle.key, { ...bundle, summary: summarize(log, circle.id) });
     return frameCount(withSummary) <= frameCount(plain) ? withSummary : plain;
   };
+
+  /** Joins the live rooms, if live sync is on, possible here, and there is someone to be. */
+  const connect = () => {
+    if (live || !liveEnabled() || !deps.joinLive || !identity) return;
+    live = startLive(
+      {
+        rooms: () => myCircles().map((c) => ({ circle: c.id, ...liveRoomOf(c.key) })),
+        hello: (circle) => session.syncMessage(circle),
+        async receive(message) {
+          const incoming = await session.receive(message);
+          return incoming.kind === 'synced' || incoming.kind === 'transferred' ? incoming.reply : null;
+        },
+      },
+      deps.joinLive,
+      (circle, count) => setOnline((previous) => new Map(previous).set(circle, count)),
+    );
+  };
+  connect();
 
   const holderOf = (view: ToolView): Person | null => (view.current?.holder ? person(view.current.holder) : null);
 

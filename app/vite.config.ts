@@ -1,19 +1,21 @@
 /// <reference types="vitest/config" />
 import { defineConfig, type Plugin } from 'vite';
 import solid from 'vite-plugin-solid';
+import { LIVE_RELAYS } from '../transport/src/relays.ts';
 import { serviceWorker } from './build/service-worker.ts';
 
 /**
  * The private key lives in this origin's storage, so any injected script could
- * steal it. Allow nothing but our own files: no inline script or style, no
- * third-party hosts, no outbound requests.
+ * steal it. Allow nothing but our own files: no inline script or style, and
+ * no outbound requests except to the named live-sync relays, which are only
+ * contacted if the user turns live sync on.
  */
 const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
   "img-src 'self' data: blob:",
-  "connect-src 'self'",
+  `connect-src 'self' ${LIVE_RELAYS.join(' ')}`,
   "worker-src 'self'",
   "manifest-src 'self'",
   "object-src 'none'",
