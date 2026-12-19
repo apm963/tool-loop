@@ -711,6 +711,30 @@ describe('circles and lending', () => {
     expect(document.querySelector('.qr')).toBeNull();
   });
 
+  it('offers live sync during setup, recommended but declinable', async () => {
+    // Where live sync is not possible, the question is not asked.
+    await mount();
+    expect(document.querySelector('[name="liveSync"]')).toBeNull();
+
+    const accepted = await mount(new MemoryStore(), undefined, liveNetwork());
+    expect(field('liveSync').checked).toBe(true);
+    expect(text()).toContain('recommended');
+    expect(text()).toContain('can see your internet address');
+    await onboard('Adam');
+    await vi.waitFor(() => expect(accepted.session.live().enabled).toBe(true));
+    expect((await accepted.store.loadSettings()).liveSync).toBe(true);
+
+    const declined = await mount(new MemoryStore(), undefined, liveNetwork());
+    const box = field('liveSync');
+    box.checked = false;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    await onboard('Eve');
+    expect(declined.session.live().enabled).toBe(false);
+    expect((await declined.store.loadSettings()).liveSync).toBe(false);
+    await declined.session.setLive(false);
+    await accepted.session.setLive(false);
+  });
+
   it('explains a code it cannot use', async () => {
     const alice = await friend('Alice');
     const circle = await alice.createCircle('Private');

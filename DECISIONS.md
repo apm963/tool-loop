@@ -181,11 +181,11 @@ The owner's lend form has a "they may lend it on" checkbox. A borrower of such a
 
 A sub-loan can go into a circle the owner is not in. The offer carries the owner's name, and a circle's shared scope now includes the names of anyone who appears in its members' tool histories, so the owner sees who has the tool after syncing with the borrower. The outside holder's circle and own tools are not shared. Amends decision 24.
 
-## 37. Live sync: Trystero 0.27.0 over Nostr relays, STUN only, off by default (2026-12-18)
+## 37. Live sync: Trystero 0.27.0 over Nostr relays, STUN only, opt-out at setup (2026-12-18)
 
 Members who are online at once find each other through public Nostr relays and then talk directly over WebRTC (`transport/src/live.ts`). Choices:
 
-- **Off by default.** Turning it on reveals the device's IP address to the relays and to circle members' devices. The setting says so.
+- **Asked at setup, recommended.** Originally off unless switched on under "You". It proved useful enough that onboarding now asks, with the box ticked and marked recommended, and says what it costs: relays and circle members' devices can see the device's IP address. Unticking it keeps the app strictly offline. Identities created before this, and devices restored from a backup, keep whatever they had (off unless changed).
 - **Room and password are derived from the circle key** (`liveRoomOf`), separately from the circle ID, so relays see only an unlinkable hash. Trystero encrypts signalling with the password.
 - **No persistent network identity** (`identity: 'none'`), so relays cannot link a device across sessions or circles.
 - **An explicit list of five relays** (`transport/src/relays.ts`) rather than Trystero's built-in thirty, because the CSP must name every host. A sixth was dropped during testing when it returned 503, which is the expected state of public relays.

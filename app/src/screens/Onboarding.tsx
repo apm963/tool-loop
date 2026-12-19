@@ -4,6 +4,8 @@ import { MAX_DISPLAY_NAME, type Session } from '../session';
 export function Onboarding(props: { session: Session; onCreated?(): void }) {
   const [restoring, setRestoring] = createSignal(false);
   const [name, setName] = createSignal('');
+  // Recommended, so ticked to begin with; it is still the user's decision to make.
+  const [liveSync, setLiveSync] = createSignal(true);
   const [passphrase, setPassphrase] = createSignal('');
   const [file, setFile] = createSignal<File>();
   const [error, setError] = createSignal('');
@@ -24,6 +26,7 @@ export function Onboarding(props: { session: Session; onCreated?(): void }) {
   const create = (event: SubmitEvent) =>
     run(event, async () => {
       await props.session.createIdentity(name());
+      if (props.session.live().available) await props.session.setLive(liveSync());
       props.onCreated?.();
     });
 
@@ -93,6 +96,25 @@ export function Onboarding(props: { session: Session; onCreated?(): void }) {
               required
             />
           </label>
+
+          <Show when={props.session.live().available}>
+            <label class="check">
+              <input
+                type="checkbox"
+                name="liveSync"
+                checked={liveSync()}
+                onChange={(e) => setLiveSync(e.currentTarget.checked)}
+              />
+              <span>
+                Keep in step with friends automatically <span class="optional">recommended</span>
+              </span>
+            </label>
+            <p class="muted">
+              When you and a friend are both online, your apps update each other with no codes to scan. To find each
+              other they use public relay servers, which can see your internet address but nothing you share. Untick
+              this to stay strictly offline and swap codes instead. You can change it later under “You”.
+            </p>
+          </Show>
 
           <div class="notice">
             <strong>Your identity lives only on this device.</strong>

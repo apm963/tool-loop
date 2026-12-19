@@ -20,7 +20,7 @@ Keep track of who has borrowed whose tools, among friends. No accounts, no serve
 - **Due dates, history and activity.** Overdue loans are flagged. Every tool has a history of where it has been.
 - **Borrow requests.** Ask an owner for a tool from the catalog; it opens on their side as a ready-to-send loan.
 - **Backup and moving phones.** An encrypted backup file restores everything on a new device.
-- **Live sync (optional, off by default).** Members who are online at the same time stay in step automatically.
+- **Live sync (optional).** Members who are online at the same time stay in step automatically, with no codes to scan. Setup recommends it and lets you decline.
 
 ## How it works
 
@@ -44,7 +44,7 @@ No blockchain, tokens or wallets are involved: only signatures and hashes.
 - **Lose your device without a backup and your identity is gone.** Your friends still hold the shared records, but nothing can prove you are you.
 - **An invite is a secret.** Anyone who sees it can join that circle. Members cannot be removed; the remedy is a new circle.
 - **Circle members see your whole inventory,** apart from tools you retire, and who has borrowed what.
-- **Live sync, if you turn it on,** reveals your internet address to a handful of public relay servers and to your circle members' devices. They cannot read what you share.
+- **Live sync, if you leave it on,** reveals your internet address to a handful of public relay servers and to your circle members' devices. They cannot read what you share.
 - **Photos are stripped and small.** A tool photo is cropped by you and redrawn as a small thumbnail, which removes location and other hidden data. Photos reach friends over live sync or as a file, not through QR codes.
 - **Tested so far in desktop Chrome.** Phones, Safari and Firefox are the next thing to check; see the roadmap.
 
