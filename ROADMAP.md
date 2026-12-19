@@ -17,7 +17,7 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 Hosting: live at https://toolloop.mazzy.xyz (S3 behind CloudFront, `infra/hosting.yaml`). Publish with `infra/deploy.sh`.
 
-Since the phases: category suggestions and filtering; make and model; change-aware backup reminders; a forward-compatible event format; single-code handovers; tool photos.
+Since the phases: category suggestions and filtering; make and model; change-aware backup reminders; a forward-compatible event format; single-code handovers; tool photos. Then: optional push notifications through a stateless relay (`docs/push-relay.md`), live at the official site.
 
 ## Next
 
@@ -25,9 +25,13 @@ Since the phases: category suggestions and filtering; make and model; change-awa
    - A machine that can build them: this one has no Xcode (command line tools only) and no Java runtime, so neither the iOS nor the Android project could be built or run.
    - An Apple developer team for signing.
 
-   Known work once unblocked: share and save through native plugins (Android's WebView has no Web Share), camera permission strings, skipping the service worker inside the wrapper, and re-checking storage persistence and WebRTC in both WebViews.
+   Known work once unblocked: native push (APNs and FCM) through the relay, whose request format already has a `kind` field for it; share and save through native plugins (Android's WebView has no Web Share), camera permission strings, skipping the service worker inside the wrapper, and re-checking storage persistence and WebRTC in both WebViews.
 
 ## Not scheduled
+
+- A mailbox on the relay, so that larger catch-ups can wait for an offline device. Not for images.
+- Proof-of-possession tokens for the relay (decision 53), and a spending alarm once there is an address to send it to.
+- Asking about notifications during setup, as live sync is.
 
 - Per-tool or per-circle visibility; leaving a circle or removing a member.
 - Keeping received borrow requests in an inbox.
@@ -40,6 +44,7 @@ Since the phases: category suggestions and filtering; make and model; change-awa
 - Whether iOS grants persistent storage to the installed app.
 - Safe link length through WhatsApp and SMS.
 - Live sync between phones on different networks, including mobile data.
+- Notifications on iOS (needs the app on the Home Screen), on Firefox and on Safari, and how long each push service holds a message for an offline device.
 - The denser single-code handover (QR version 25) between real phone cameras and screens.
 - Taking and cropping a photo on a phone, including that rotation comes out right and that WebP or JPEG is produced.
 - Category suggestions (the browser's native list) on iOS and Android.

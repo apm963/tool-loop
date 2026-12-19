@@ -1,6 +1,6 @@
 # ToolLoop
 
-Keep track of who has borrowed whose tools, among friends. No accounts, no servers, no ads, no tracking.
+Keep track of who has borrowed whose tools, among friends. No accounts, no ads, no tracking. Peer-to-peer: your data lives on your devices, not on a server.
 
 ## Just want to use it?
 
@@ -20,11 +20,14 @@ Keep track of who has borrowed whose tools, among friends. No accounts, no serve
 - **Due dates, history and activity.** Overdue loans are flagged. Every tool has a history of where it has been.
 - **Borrow requests.** Ask an owner for a tool from the catalog; it opens on their side as a ready-to-send loan.
 - **Backup and moving phones.** An encrypted backup file restores everything on a new device.
+- **Notifications (optional).** Hear about it when someone hands you a tool, accepts yours, or asks to borrow one, even with the app closed. Available on the official site; see below for what it involves.
 - **Live sync (optional).** Members who are online at the same time stay in step automatically, with no codes to scan. Setup recommends it and lets you decline.
 
 ## How it works
 
-There is no backend. The site is a set of static files; after the first load, the app runs entirely on your device.
+The app needs no backend. The site is a set of static files; after the first load, it runs entirely on your device, and devices exchange records directly: by QR code, link, file, or a live connection between two phones.
+
+The one exception is optional, and off unless you turn it on: notifications. Phones only accept notifications from a server, so the official site runs a small relay that forwards them. It forwards messages it cannot read, stores nothing, and the app works the same without it. A copy of ToolLoop can be built with no relay at all, in which case it has no notification feature and nothing but your friends' devices ever receives your data. Each copy says which kind it is under "You". The design is in [`docs/push-relay.md`](docs/push-relay.md).
 
 - **Your identity is a key pair** generated on your device. The public half is your ID.
 - **Everything that happens is a signed event** (a tool was created, offered, accepted, reclaimed). Each tool's events form a chain in which every event refers to the one before it, so history cannot be quietly rewritten. Who holds what is worked out from the events, never stored separately.
@@ -44,6 +47,7 @@ No blockchain, tokens or wallets are involved: only signatures and hashes.
 - **Lose your device without a backup and your identity is gone.** Your friends still hold the shared records, but nothing can prove you are you.
 - **An invite is a secret.** Anyone who sees it can join that circle. Members cannot be removed; the remedy is a new circle.
 - **Circle members see your whole inventory,** apart from tools you retire, and who has borrowed what.
+- **Notifications, if you turn them on,** share an address for your device with your circle members and pass, encrypted, through the relay and your browser maker's notification service (Apple, Google, Mozilla or Microsoft). Neither can read them; both can see that your device received something, and when.
 - **Live sync, if you leave it on,** reveals your internet address to a handful of public relay servers and to your circle members' devices. They cannot read what you share.
 - **Photos are stripped and small.** A tool photo is cropped by you and redrawn as a small thumbnail, which removes location and other hidden data. Photos reach friends over live sync or as a file, not through QR codes.
 - **Tested so far in desktop Chrome.** Phones, Safari and Firefox are the next thing to check; see the roadmap.
@@ -76,7 +80,8 @@ npm run dev        # the app, with hot reload
 | [`storage/`](storage) | IndexedDB persistence behind an interface, and encrypted backup files. |
 | [`transport/`](transport) | Ways to move a message between devices: QR codes, links, files and live connections. |
 | [`app/`](app) | The SolidJS user interface, built as an installable PWA. |
-| [`infra/`](infra) | The AWS template and deploy script behind toolloop.mazzy.xyz. |
+| [`relay/`](relay) | The optional notification relay: one small function with no dependencies. |
+| [`infra/`](infra) | The AWS templates and deploy scripts behind toolloop.mazzy.xyz. |
 
 Built with TypeScript, SolidJS, Vite and Vitest. Cryptography is from the [noble](https://paulmillr.com/noble/) libraries.
 
@@ -88,6 +93,8 @@ The build is plain static files and runs from any HTTPS host. Two things to know
 - **HTTPS is required** for the camera, offline support and installation.
 
 `infra/hosting.yaml` is a CloudFormation template for a private S3 bucket behind CloudFront, and `infra/deploy.sh` publishes to it. Neither is needed for other hosts.
+
+**Your copy is entirely peer-to-peer unless you choose otherwise.** `npm run build` produces an app with no notification feature that contacts no server of yours. To offer notifications, deploy a relay (`infra/deploy-relay.sh`, or run `relay/src` anywhere that can serve HTTPS) and build with `VITE_PUSH_RELAY_URL` set to its address. The app's wording and security policy follow that setting.
 
 ## Contributing
 
