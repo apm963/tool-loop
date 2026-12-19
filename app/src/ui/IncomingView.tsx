@@ -2,6 +2,7 @@ import type { PublicKey, ToolId } from '@toolloop/core';
 import { createSignal, Match, Show, Switch } from 'solid-js';
 import type { Incoming, Session } from '../session';
 import { formatDate } from './format';
+import { Photo } from './Photo';
 import { Share } from './Share';
 
 /** Shows what a received message turned out to be, and the next step if there is one. */
@@ -97,6 +98,9 @@ export function IncomingView(props: {
               {(incoming) => (
                 <>
                   <h1>{incoming().from.name} is handing you</h1>
+                  <Show when={incoming().tool?.photo}>
+                    {(id) => <Photo session={props.session} id={id()} name={incoming().name} large />}
+                  </Show>
                   <p class="big">{incoming().name}</p>
                   <Show when={incoming().tool && incoming().tool!.owner !== incoming().from.publicKey && incoming().tool!.owner}>
                     {(owner) => (
@@ -213,6 +217,7 @@ export function IncomingView(props: {
                     {incoming().added === 0
                       ? 'Nothing new for you this time.'
                       : `Received ${incoming().added} new record${incoming().added === 1 ? '' : 's'}.`}
+                    {incoming().photos > 0 ? ` Received ${incoming().photos} photo${incoming().photos === 1 ? '' : 's'}.` : ''}
                   </p>
                   <Show when={incoming().refused > 0}>
                     <p class="muted">

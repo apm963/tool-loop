@@ -13,11 +13,14 @@ import {
   generateIdentity,
   identityFromSecret,
   isOverdue,
+  isPhoto,
   joinCircle,
   liveRoomOf,
   MAX_DISPLAY_NAME,
   newCircleKey,
   offerTransfer,
+  photoId,
+  photoType,
   reclaimTool,
   signRequest,
   summarize,
@@ -110,6 +113,9 @@ export interface BackupStatus {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Most photos asked for in one message, and most photo data sent in one reply. */
+const MAX_PHOTO_WANTS = 50;
+const MAX_PHOTO_REPLY_BYTES = 2 * 1024 * 1024;
 export const MAX_REMINDER_DAYS = 365;
 
 /** What a scanned code, opened link or imported file turned out to be. */
@@ -120,7 +126,7 @@ export type Incoming =
   | { kind: 'transferred'; tool: ToolView; holder: Person | null; reply: Uint8Array | null }
   | { kind: 'request'; tool: ToolView | null; from: Person; request: BorrowRequest }
   /** `refused` counts records turned away for exceeding storage limits. */
-  | { kind: 'synced'; circle: CircleView; added: number; refused: number; reply: Uint8Array | null }
+  | { kind: 'synced'; circle: CircleView; added: number; refused: number; photos: number; reply: Uint8Array | null }
   | { kind: 'error'; message: string };
 
 export interface SessionDeps {
@@ -131,6 +137,8 @@ export interface SessionDeps {
   restart(): void;
   /** How to reach other members over the internet. Leave out where live sync is unavailable. */
   joinLive?: JoinLive;
+  /** Turns image bytes into something an <img> can show. Defaults to a browser object URL. */
+  objectUrl?(bytes: Uint8Array, type: string): string;
 }
 
 /** Everything the UI can read or do. State is derived from the event log; the accessors are a view of it. */
@@ -172,6 +180,15 @@ export interface Session {
   mismatched(tool: ToolView): boolean;
   /** The spelling to show for a category, however it was typed. */
   categoryLabel(category: string): string;
+  /**
+   * An address an <img> can show for a tool photo, or null if this device does
+   * not have that photo (yet). Reading it is what triggers loading from storage.
+   */
+  photoUrl(id: string | undefined): string | null;
+  /** The same, for image bytes not yet saved anywhere, such as a fresh crop. */
+  previewUrl(bytes: Uint8Array): string | null;
+  /** Saves a thumbnail and returns the ID to put in a tool's details. */
+  storePhoto(bytes: Uint8Array): Promise<string>;
   /** True if any loan of this tool is past its due date. */
   overdue(tool: ToolView): boolean;
 
@@ -193,6 +210,11 @@ export interface Session {
 
   /** How many days may pass, with unsaved changes, before the app reminds about backing up. */
   setBackupReminderDays(days: number): Promise<void>;
+  /**
+   * Every photo this device holds for a circle's tools, as one message. Too big
+   * for codes or links: it is meant to be sent as a file. Null if there are none.
+   */
+  photosMessage(circle: CircleId): Promise<Uint8Array | null>;
   /** Turns live sync on or off. The choice is remembered. */
   setLive(enabled: boolean): Promise<void>;
 
@@ -243,6 +265,22 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
   const derived = <T>(compute: () => T): Accessor<T> => () => (version(), compute());
   const [liveEnabled, setLiveEnabled] = createSignal(settings.liveSync);
   const [reminderDays, setReminderDays] = createSignal(settings.backupReminderDays);
+
+  // Photos live outside the log. `photoVersion` stands for "a photo arrived or finished loading".
+  const [photoVersion, setPhotoVersion] = createSignal(0);
+  const photosHeld = new Set(await store.photoIds());
+  const photoUrls = new Map<string, string>();
+  const photosLoading = new Set<string>();
+  const objectUrl = deps.objectUrl ?? ((bytes, type) => URL.createObjectURL(new Blob([bytes as BlobPart], { type })));
+  // Photos no tool refers to any more (replaced or removed) are dropped at startup.
+  {
+    const referenced = new Set(log.views().map((v) => v.photo));
+    for (const id of [...photosHeld]) {
+      if (referenced.has(id)) continue;
+      await store.deletePhoto(id);
+      photosHeld.delete(id);
+    }
+  }
   const [online, setOnline] = createSignal<ReadonlyMap<CircleId, number>>(new Map());
   let live: LiveSync | undefined;
 
@@ -439,6 +477,38 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       });
     },
     categoryLabel: (category) => (version(), labels().get(categoryKey(category)) ?? tidyCategory(category)),
+    photoUrl(id) {
+      photoVersion();
+      if (!id || !photosHeld.has(id)) return null;
+      const ready = photoUrls.get(id);
+      if (ready) return ready;
+      if (!photosLoading.has(id)) {
+        photosLoading.add(id);
+        void store.getPhoto(id).then((bytes) => {
+          photosLoading.delete(id);
+          const type = bytes && photoType(bytes);
+          if (!bytes || !type) return;
+          photoUrls.set(id, objectUrl(bytes, type));
+          setPhotoVersion((v) => v + 1);
+        });
+      }
+      return null;
+    },
+
+    previewUrl(bytes) {
+      const type = photoType(bytes);
+      return type ? objectUrl(bytes, type) : null;
+    },
+
+    async storePhoto(bytes) {
+      const id = photoId(bytes);
+      if (!isPhoto(id, bytes)) throw new Error('That photo could not be used. Try a different one.');
+      await store.putPhoto(id, bytes);
+      photosHeld.add(id);
+      setPhotoVersion((v) => v + 1);
+      return id;
+    },
+
     overdue: (tool) => isOverdue(tool, deps.now()),
 
     async createIdentity(displayName) {
@@ -576,6 +646,14 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       });
     },
 
+    async photosMessage(id) {
+      const circle = requireCircle(id);
+      const members = new Set(log.members(id));
+      const ids = log.views().flatMap((v) => (v.photo && members.has(v.owner) && photosHeld.has(v.photo) ? [v.photo] : []));
+      const photos = await loadPhotos([...new Set(ids)], Infinity);
+      return photos.length > 0 ? encodeBundle(circle.key, { events: [], photos }) : null;
+    },
+
     async setBackupReminderDays(days) {
       const whole = Math.min(MAX_REMINDER_DAYS, Math.max(1, Math.round(days)));
       if (!Number.isFinite(whole)) throw new Error('Enter a number of days.');
@@ -624,89 +702,154 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       deps.restart();
     },
 
-    async receive(bytes) {
-      const decoded = decodeMessage(bytes, (id) => circleKeys.get(id)?.key);
-      if (!decoded.ok) {
-        const messages = {
-          malformed: 'That is not a ToolLoop code.',
-          'unsupported-version': 'That code was made by a newer version of ToolLoop. Update the app and try again.',
-          'unknown-circle': 'That is for a circle you have not joined. Ask for an invite first.',
-          'cannot-decrypt': 'That code could not be read. It may be damaged.',
-        };
-        return { kind: 'error', message: messages[decoded.reason] };
+    receive: (bytes) => take(bytes, { live: false, reply: null }),
+  };
+
+  /** Where a message came from changes what may be sent back: a live connection can carry photos. */
+  interface Arrival {
+    live: boolean;
+    /** Filled in for live arrivals: what to send straight back, if anything. */
+    reply: Uint8Array | null;
+  }
+
+  const take = async (bytes: Uint8Array, ctx: Arrival): Promise<Incoming> => {
+    const decoded = decodeMessage(bytes, (id) => circleKeys.get(id)?.key);
+    if (!decoded.ok) {
+      const messages = {
+        malformed: 'That is not a ToolLoop code.',
+        'unsupported-version': 'That code was made by a newer version of ToolLoop. Update the app and try again.',
+        'unknown-circle': 'That is for a circle you have not joined. Ask for an invite first.',
+        'cannot-decrypt': 'That code could not be read. It may be damaged.',
+      };
+      return { kind: 'error', message: messages[decoded.reason] };
+    }
+    const { message } = decoded;
+
+    if (message.kind === 'invite') {
+      return {
+        kind: 'invite',
+        invite: message,
+        from: message.events.flatMap((e) => (e.event.type === 'profile.updated' ? [e.event.name] : [])),
+        alreadyMember: circleKeys.has(message.circle),
+      };
+    }
+    if (!identity) return { kind: 'error', message: 'Create your identity first.' };
+
+    const { accepted, refused } = admit(log, message.events);
+    const fresh = accepted.filter((e) => !log.has(e.id));
+    if (fresh.length > 0) await commit(...fresh);
+
+    // If they said what they hold, work out whether either of us is behind.
+    const key = requireCircle(message.circle).key;
+    const behind = message.summary ? syncReply(log, message.circle, message.summary) : null;
+    const reply = behind && encodeBundle(key, behind);
+
+    // Photos can ride along with any bundle. Keep those a known tool refers to; ignore the rest.
+    const photosKept = await keepPhotos(message.photos ?? []);
+    if (ctx.live) {
+      // Over a live connection size is no object, so answer photo requests and make our own.
+      const photos = await loadPhotos(message.wants ?? [], MAX_PHOTO_REPLY_BYTES);
+      if (behind || photos.length > 0) {
+        ctx.reply = encodeBundle(key, {
+          events: behind?.events ?? [],
+          ...(behind ? { summary: behind.summary } : {}),
+          wants: photosWanted(message.circle),
+          photos,
+        });
       }
-      const { message } = decoded;
+    }
 
-      if (message.kind === 'invite') {
-        return {
-          kind: 'invite',
-          invite: message,
-          from: message.events.flatMap((e) => (e.event.type === 'profile.updated' ? [e.event.name] : [])),
-          alreadyMember: circleKeys.has(message.circle),
-        };
+    if (message.request) {
+      return {
+        kind: 'request',
+        tool: log.view(message.request.tool),
+        from: person(message.request.from),
+        request: message.request,
+      };
+    }
+
+    const focus = message.focus ? log.get(message.focus) : undefined;
+    if (focus?.event.type === 'transfer.offer') {
+      const offered = focus.event;
+      const view = log.view(offered.tool);
+      const from = person(offered.author);
+      if (message.label) toolLabels.set(offered.tool, message.label);
+      if (view?.rejected.some((r) => r.id === focus.id)) {
+        return { kind: 'error', message: `This offer from ${from.name} is not valid, so it cannot be accepted.` };
       }
-      if (!identity) return { kind: 'error', message: 'Create your identity first.' };
-
-      const { accepted, refused } = admit(log, message.events);
-      const fresh = accepted.filter((e) => !log.has(e.id));
-      if (fresh.length > 0) await commit(...fresh);
-
-      // If they said what they hold, work out whether either of us is behind.
-      const key = requireCircle(message.circle).key;
-      const behind = message.summary ? syncReply(log, message.circle, message.summary) : null;
-      const reply = behind && encodeBundle(key, behind);
-
-      if (message.request) {
-        return {
-          kind: 'request',
-          tool: log.view(message.request.tool),
-          from: person(message.request.from),
-          request: message.request,
-        };
+      if (offered.to !== identity.publicKey) {
+        return { kind: 'error', message: `This offer is for ${person(offered.to).name}, not you.` };
       }
-
-      const focus = message.focus ? log.get(message.focus) : undefined;
-      if (focus?.event.type === 'transfer.offer') {
-        const offered = focus.event;
-        const view = log.view(offered.tool);
-        const from = person(offered.author);
-        if (message.label) toolLabels.set(offered.tool, message.label);
-        if (view?.rejected.some((r) => r.id === focus.id)) {
-          return { kind: 'error', message: `This offer from ${from.name} is not valid, so it cannot be accepted.` };
-        }
-        if (offered.to !== identity.publicKey) {
-          return { kind: 'error', message: `This offer is for ${person(offered.to).name}, not you.` };
-        }
-        const pending = view?.current?.pendingOffers.find((o) => o.id === focus.id);
-        const historyMissing = !view || view.orphans.includes(focus.id);
-        if (view && !pending && !historyMissing) {
-          return { kind: 'transferred', tool: view, holder: holderOf(view), reply };
-        }
-        return {
-          kind: 'offer',
-          tool: view,
-          toolId: offered.tool,
-          name: view?.name ?? message.label ?? 'A tool',
-          from,
-          provisional: !pending,
-          offer: pending ?? {
-            id: focus.id,
-            from: offered.author,
-            to: offered.to,
-            allowReshare: offered.allowReshare,
-            ...(offered.due !== undefined ? { due: offered.due } : {}),
-          },
-        };
-      }
-      if (focus?.event.type === 'transfer.accept') {
-        const view = log.view(focus.event.tool);
-        if (!view || view.rejected.some((r) => r.id === focus.id) || view.orphans.includes(focus.id)) {
-          return { kind: 'error', message: 'That confirmation does not match any open offer on this device.' };
-        }
+      const pending = view?.current?.pendingOffers.find((o) => o.id === focus.id);
+      const historyMissing = !view || view.orphans.includes(focus.id);
+      if (view && !pending && !historyMissing) {
         return { kind: 'transferred', tool: view, holder: holderOf(view), reply };
       }
-      return { kind: 'synced', circle: circleView(requireCircle(message.circle)), added: fresh.length, refused, reply };
-    },
+      return {
+        kind: 'offer',
+        tool: view,
+        toolId: offered.tool,
+        name: view?.name ?? message.label ?? 'A tool',
+        from,
+        provisional: !pending,
+        offer: pending ?? {
+          id: focus.id,
+          from: offered.author,
+          to: offered.to,
+          allowReshare: offered.allowReshare,
+          ...(offered.due !== undefined ? { due: offered.due } : {}),
+        },
+      };
+    }
+    if (focus?.event.type === 'transfer.accept') {
+      const view = log.view(focus.event.tool);
+      if (!view || view.rejected.some((r) => r.id === focus.id) || view.orphans.includes(focus.id)) {
+        return { kind: 'error', message: 'That confirmation does not match any open offer on this device.' };
+      }
+      return { kind: 'transferred', tool: view, holder: holderOf(view), reply };
+    }
+    return { kind: 'synced', circle: circleView(requireCircle(message.circle)), added: fresh.length, refused, photos: photosKept, reply };
+  };
+
+  /** Saves incoming photos that some known tool refers to and that check out. Returns how many were new. */
+  const keepPhotos = async (photos: Uint8Array[]): Promise<number> => {
+    if (photos.length === 0) return 0;
+    const referenced = new Set(log.views().map((v) => v.photo));
+    let kept = 0;
+    for (const bytes of photos) {
+      const id = photoId(bytes);
+      if (photosHeld.has(id) || !referenced.has(id) || !isPhoto(id, bytes)) continue;
+      await store.putPhoto(id, bytes);
+      photosHeld.add(id);
+      kept++;
+    }
+    if (kept > 0) setPhotoVersion((v) => v + 1);
+    return kept;
+  };
+
+  /** Reads the given photos from storage, skipping any not held, up to a total size. */
+  const loadPhotos = async (ids: string[], maxBytes: number): Promise<Uint8Array[]> => {
+    const photos: Uint8Array[] = [];
+    let total = 0;
+    for (const id of ids) {
+      if (!photosHeld.has(id)) continue;
+      const bytes = await store.getPhoto(id);
+      if (!bytes || total + bytes.length > maxBytes) continue;
+      total += bytes.length;
+      photos.push(bytes);
+    }
+    return photos;
+  };
+
+  /** Photos of a circle's tools that this device has not got. */
+  const photosWanted = (circle: CircleId): string[] => {
+    const members = new Set(log.members(circle));
+    const me = identity?.publicKey;
+    const ids = log
+      .views()
+      .filter((v) => v.photo && !photosHeld.has(v.photo) && (members.has(v.owner) || v.current?.holder === me))
+      .map((v) => v.photo!);
+    return [...new Set(ids)].slice(0, MAX_PHOTO_WANTS);
   };
 
   /** Names for tools this device has been offered but not yet been told about. Not kept across restarts. */
@@ -766,10 +909,16 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     live = startLive(
       {
         rooms: () => myCircles().map((c) => ({ circle: c.id, ...liveRoomOf(c.key) })),
-        hello: (circle) => session.syncMessage(circle),
+        hello: (circle) =>
+          encodeBundle(requireCircle(circle).key, {
+            events: introduction(circle),
+            summary: summarize(log, circle),
+            wants: photosWanted(circle),
+          }),
         async receive(message) {
-          const incoming = await session.receive(message);
-          return incoming.kind === 'synced' || incoming.kind === 'transferred' ? incoming.reply : null;
+          const arrival: Arrival = { live: true, reply: null };
+          await take(message, arrival);
+          return arrival.reply;
         },
       },
       deps.joinLive,

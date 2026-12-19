@@ -46,6 +46,11 @@ export interface Store {
   loadCircles(): Promise<StoredCircle[]>;
   /** Adds a circle, or replaces the stored one with the same id. */
   saveCircle(circle: StoredCircle): Promise<void>;
+  /** Stores a tool photo under its ID (the hash of its bytes). The caller checks that the two match. */
+  putPhoto(id: string, bytes: Uint8Array): Promise<void>;
+  getPhoto(id: string): Promise<Uint8Array | null>;
+  photoIds(): Promise<string[]>;
+  deletePhoto(id: string): Promise<void>;
   loadSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;
   /** The last backup exported from this device, or null if there has never been one. */

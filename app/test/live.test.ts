@@ -53,6 +53,7 @@ async function device(name: string, hub: Hub | null, opts: { live?: boolean; sto
     checkPersistence: async () => 'best-effort',
     requestPersistence: async () => 'best-effort',
     restart: () => {},
+    objectUrl: (bytes) => `blob:test/${bytes.length}`,
     ...(hub ? { joinLive: hub.join() } : {}),
   });
   if (!session.profile()) await session.createIdentity(name);
@@ -234,6 +235,36 @@ describe('live sync', () => {
     expect(replies.length).toBeLessThanOrEqual(32);
     expect(replies.length).toBeGreaterThan(5);
     expect(alice.tools().map((t) => t.name)).toEqual(['Drill']);
+  });
+
+  it('fetches photos from whoever is online and has them, without being asked to', async () => {
+    const hub = new Hub();
+    const alice = await device('Alice', hub);
+    const bob = await device('Bob', hub);
+    const carol = await device('Carol', hub, { live: false });
+    const photo = Uint8Array.from({ length: 3000 }, (_, i) => [0xff, 0xd8, 0xff][i] ?? (i * 13) & 0xff);
+    const id = await alice.storePhoto(photo);
+    await alice.addTool({ name: 'Drill', photo: id });
+    const circle = await alice.createCircle('Elm');
+    await inviteOnly(alice, bob, circle);
+    await eventually(() => expect(bob.photoUrl(id)).not.toBeNull());
+
+    // A photo added later arrives too.
+    const second = await alice.storePhoto(photo.slice(0, 2000));
+    await alice.editTool(alice.tools()[0]!.tool, { name: 'Drill', photo: second, listing: 'listed' });
+    await eventually(() => expect(bob.photoUrl(second)).not.toBeNull());
+
+    // Carol comes online after Alice has gone. Bob, who is not the owner, supplies the photo.
+    await alice.setLive(false);
+    await inviteOnly(alice, carol, circle);
+    await carol.setLive(true);
+    await eventually(() => expect(carol.photoUrl(second)).not.toBeNull());
+
+    // Once everyone has everything, the room goes quiet.
+    await new Promise((r) => setTimeout(r, 400));
+    const quiet = hub.sent;
+    await new Promise((r) => setTimeout(r, 400));
+    expect(hub.sent).toBe(quiet);
   });
 
   it('leaves its rooms when switched off', async () => {

@@ -13,7 +13,7 @@ Keep track of who has borrowed whose tools, among friends. No accounts, no serve
 
 ## What it does
 
-- **Inventory.** List the tools you own, with category, make, model and notes, and mark any as "not lending right now" or retired.
+- **Inventory.** List the tools you own, with a photo, category, make, model and notes, and mark any as "not lending right now" or retired.
 - **Circles.** A circle is a group of friends who can see each other's tools and who has what.
 - **Lending and returning.** The giver shows one QR code, the receiver scans and accepts, and the giver scans the confirmation. Both sides sign, so nobody can claim you borrowed something you did not. It also works remotely, by link or file.
 - **Lending on.** An owner can allow a borrower to lend a tool further, and still see where it ended up.
@@ -45,6 +45,7 @@ No blockchain, tokens or wallets are involved: only signatures and hashes.
 - **An invite is a secret.** Anyone who sees it can join that circle. Members cannot be removed; the remedy is a new circle.
 - **Circle members see your whole inventory,** apart from tools you retire, and who has borrowed what.
 - **Live sync, if you turn it on,** reveals your internet address to a handful of public relay servers and to your circle members' devices. They cannot read what you share.
+- **Photos are stripped and small.** A tool photo is cropped by you and redrawn as a small thumbnail, which removes location and other hidden data. Photos reach friends over live sync or as a file, not through QR codes.
 - **Tested so far in desktop Chrome.** Phones, Safari and Firefox are the next thing to check; see the roadmap.
 
 ## Development

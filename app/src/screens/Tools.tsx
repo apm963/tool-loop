@@ -2,6 +2,7 @@ import type { ToolId, ToolView } from '@toolloop/core';
 import { createSignal, For, Show } from 'solid-js';
 import type { OfferReview, Session } from '../session';
 import { formatDate, whereabouts } from '../ui/format';
+import { Photo } from '../ui/Photo';
 import { ToolForm } from './ToolForm';
 
 const LISTING: Record<ToolView['listing'], string | null> = {
@@ -14,6 +15,7 @@ export function ToolCard(props: { session: Session; tool: ToolView; onOpen(): vo
   return (
     <li>
       <button type="button" class="tool" onClick={() => props.onOpen()}>
+        <Photo session={props.session} id={props.tool.photo} name={props.tool.name} />
         <span class="tool-main">
           <strong>{props.tool.name}</strong>
           <Show when={props.caption ?? (props.tool.category && props.session.categoryLabel(props.tool.category))}>
@@ -52,7 +54,7 @@ export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onR
         <>
           <h1>Add a tool</h1>
           <ToolForm
-            categories={props.session.categories().map((c) => c.label)}
+            session={props.session}
             submitLabel="Add tool"
             onCancel={() => setAdding(false)}
             onSubmit={async (details) => {

@@ -263,3 +263,15 @@ Borrowing a tool does not carry its details into the borrower's other circles; l
 
 One consequence is accepted: two devices that each hold only fragments may lack, between them, the proof that a fragment belongs to the circle, and so not exchange it. A device with the whole picture always brings any other fully up to date; both properties are tested.
 
+## 46. Tool photos: one cropped thumbnail, outside the log, passed hand to hand (2026-12-18)
+
+Builds on decision 10. A tool has at most one photo: a 256-pixel square, WebP where the browser can write it and JPEG otherwise, aimed at under 40 kB and refused over 100 kB.
+
+- **Every photo is cropped by the user.** After picking a picture the form is replaced by a "Frame the tool" step with no skip. An uncropped phone photo makes a poor thumbnail and shows more of a home than people mean to share.
+- **Every photo is redrawn from pixels** (`app/src/ui/thumbnail.ts`), so nothing of the original file survives: no location, camera details or capture time. Rotation is applied to the pixels and colour is converted to sRGB, so neither needs metadata. Capture time is deliberately not kept.
+- **Photos live outside the event log**, in their own store, keyed by SHA-256. The owner's signed event names the hash, so any copy from anyone can be checked. Incoming photos are kept only if a known tool refers to them, the hash matches, and the bytes begin like a WebP or JPEG.
+- **They travel only where there is room.** Over live sync, devices list the photos they lack and any peer that has them replies, owner or not. Otherwise a circle's photos can be sent as a file ("Send photos"). They never go in QR codes or links, so people who only scan codes see a placeholder initial.
+- **They are in backups**, and a photo no tool refers to any more is deleted at the next start.
+
+No server stores images. Since the licence allows it, anyone wanting hosted images is free to build that on top.
+

@@ -80,6 +80,23 @@ describe.each(implementations)('%s', (_name, make) => {
     expect(await open().loadSettings()).toEqual(defaults);
   });
 
+  it('keeps photos across a reopen, by id, and forgets them when deleted or cleared', async () => {
+    const open = make();
+    const a = Uint8Array.of(0xff, 0xd8, 0xff, 1);
+    const b = Uint8Array.of(0xff, 0xd8, 0xff, 2);
+    expect(await open().getPhoto('aa')).toBeNull();
+    await open().putPhoto('aa', a);
+    await open().putPhoto('bb', b);
+    await open().putPhoto('aa', a);
+    expect(await open().getPhoto('aa')).toEqual(a);
+    expect((await open().getPhoto('aa'))).toBeInstanceOf(Uint8Array);
+    expect((await open().photoIds()).sort()).toEqual(['aa', 'bb']);
+    await open().deletePhoto('aa');
+    expect(await open().photoIds()).toEqual(['bb']);
+    await open().clear();
+    expect(await open().photoIds()).toEqual([]);
+  });
+
   it('remembers when the last backup was made', async () => {
     const open = make();
     expect(await open().lastBackup()).toBeNull();
@@ -137,6 +154,10 @@ describe('openLog', () => {
       loadEvents: async () => [wire, corrupt],
       loadCircles: async () => [],
       saveCircle: async () => {},
+      putPhoto: async () => {},
+      getPhoto: async () => null,
+      photoIds: async () => [],
+      deletePhoto: async () => {},
       loadSettings: async () => ({ liveSync: false, backupReminderDays: 14 }),
       saveSettings: async () => {},
       lastBackup: async () => null,
@@ -176,17 +197,21 @@ describe('IndexedDbStore upgrade', () => {
     expect(await store.loadIdentity()).toEqual(stored);
     expect(await store.loadEvents()).toHaveLength(1);
     expect(await store.loadCircles()).toEqual([]);
+    expect(await store.photoIds()).toEqual([]);
+    await store.putPhoto('aa', Uint8Array.of(1));
+    expect(await store.getPhoto('aa')).toEqual(Uint8Array.of(1));
   });
 });
 
 describe('IndexedDbStore values written by earlier versions', () => {
   const seed = (idb: IDBFactory, key: string, value: unknown) =>
     new Promise<void>((resolve, reject) => {
-      const request = idb.open('test', 2);
+      const request = idb.open('test', 3);
       request.onupgradeneeded = () => {
         request.result.createObjectStore('meta');
         request.result.createObjectStore('events', { keyPath: 'id' });
         request.result.createObjectStore('circles', { keyPath: 'id' });
+        request.result.createObjectStore('photos');
       };
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {

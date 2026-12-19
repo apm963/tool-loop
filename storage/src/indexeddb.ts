@@ -10,10 +10,11 @@ import {
   type StoredIdentity,
 } from './store';
 
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const META = 'meta';
 const EVENTS = 'events';
 const CIRCLES = 'circles';
+const PHOTOS = 'photos';
 const IDENTITY_KEY = 'identity';
 const BACKUP_KEY = 'lastBackupAt';
 const SETTINGS_KEY = 'settings';
@@ -80,6 +81,29 @@ export class IndexedDbStore implements Store {
     await committed(tx);
   }
 
+  async putPhoto(id: string, bytes: Uint8Array): Promise<void> {
+    const tx = (await this.open()).transaction(PHOTOS, 'readwrite');
+    tx.objectStore(PHOTOS).put(bytes, id);
+    await committed(tx);
+  }
+
+  async getPhoto(id: string): Promise<Uint8Array | null> {
+    const tx = (await this.open()).transaction(PHOTOS, 'readonly');
+    const bytes = await result<Uint8Array | undefined>(tx.objectStore(PHOTOS).get(id));
+    return bytes ? new Uint8Array(bytes) : null;
+  }
+
+  async photoIds(): Promise<string[]> {
+    const tx = (await this.open()).transaction(PHOTOS, 'readonly');
+    return (await result<IDBValidKey[]>(tx.objectStore(PHOTOS).getAllKeys())).map(String);
+  }
+
+  async deletePhoto(id: string): Promise<void> {
+    const tx = (await this.open()).transaction(PHOTOS, 'readwrite');
+    tx.objectStore(PHOTOS).delete(id);
+    await committed(tx);
+  }
+
   async loadSettings(): Promise<Settings> {
     const tx = (await this.open()).transaction(META, 'readonly');
     const saved = await result<Partial<Settings> | undefined>(tx.objectStore(META).get(SETTINGS_KEY));
@@ -108,8 +132,8 @@ export class IndexedDbStore implements Store {
   }
 
   async clear(): Promise<void> {
-    const tx = (await this.open()).transaction([META, EVENTS, CIRCLES], 'readwrite');
-    for (const name of [META, EVENTS, CIRCLES]) tx.objectStore(name).clear();
+    const tx = (await this.open()).transaction([META, EVENTS, CIRCLES, PHOTOS], 'readwrite');
+    for (const name of [META, EVENTS, CIRCLES, PHOTOS]) tx.objectStore(name).clear();
     await committed(tx);
   }
 
@@ -123,6 +147,7 @@ export class IndexedDbStore implements Store {
           request.result.createObjectStore(EVENTS, { keyPath: 'id' });
         }
         if (event.oldVersion < 2) request.result.createObjectStore(CIRCLES, { keyPath: 'id' });
+        if (event.oldVersion < 3) request.result.createObjectStore(PHOTOS);
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);

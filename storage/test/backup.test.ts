@@ -1,4 +1,5 @@
 import {
+  photoId,
   circleIdOf,
   createTool,
   encodeCanonical,
@@ -15,6 +16,7 @@ import { MemoryStore } from '../src/memory';
 
 const FAST = 8; // scrypt work factor for tests; the real default is far higher
 const passphrase = 'correct horse battery';
+const photo = Uint8Array.of(0xff, 0xd8, 0xff, 7, 7, 7);
 
 async function populated() {
   const me = generateIdentity();
@@ -24,6 +26,7 @@ async function populated() {
   await store.saveCircle({ id: circleIdOf(key), name: 'Elm Street', key, joinedAt: 5 });
   const tools = [createTool(me, { name: 'Drill' }, { now: 1 }), createTool(me, { name: 'Saw' }, { now: 2 })];
   await store.appendEvents(tools);
+  await store.putPhoto(photoId(photo), photo);
   return { store, me, tools };
 }
 
@@ -42,6 +45,7 @@ describe('backup', () => {
     const { log } = await openLog(fresh);
     expect(log.views().map((v) => v.name).sort()).toEqual(['Drill', 'Saw']);
     expect(log.has(tools[0]!.id)).toBe(true);
+    expect(await fresh.getPhoto(photoId(photo))).toEqual(photo);
   });
 
   it('reveals nothing without the passphrase', async () => {
@@ -98,10 +102,32 @@ describe('backup', () => {
     const salt = new Uint8Array(16);
     const key = await scryptAsync(new TextEncoder().encode(passphrase), salt, { N: 2 ** FAST, r: 8, p: 1, dkLen: 32 });
     const context = new TextEncoder().encode('toolloop/v1/backup');
-    for (const contents of [['nonsense'], [[1, 2, 3], [], []], [[new Uint8Array(32), 'A', 1], [['x', 'y', 1]], []], [[new Uint8Array(32), 'A', 1], [], ['x']]]) {
+    for (const contents of [
+      ['nonsense'],
+      [[1, 2, 3], [], []],
+      [[new Uint8Array(32), 'A', 1], [['x', 'y', 1]], []],
+      [[new Uint8Array(32), 'A', 1], [], ['x']],
+      [[new Uint8Array(32), 'A', 1], [], [], ['not a photo']],
+    ]) {
       const file = encodeCanonical(['toolloop-backup', 1, FAST, salt, seal(key, encodeCanonical(contents), context)]);
       expect(await readBackup(file, passphrase)).toEqual({ ok: false, reason: 'not-a-backup' });
     }
+  });
+
+  it('reads a backup made before photos existed, and leaves out photos that are not images', async () => {
+    const salt = new Uint8Array(16);
+    const key = await scryptAsync(new TextEncoder().encode(passphrase), salt, { N: 2 ** FAST, r: 8, p: 1, dkLen: 32 });
+    const context = new TextEncoder().encode('toolloop/v1/backup');
+    const old = encodeCanonical(['toolloop-backup', 1, FAST, salt, seal(key, encodeCanonical([[new Uint8Array(32).fill(1), 'A', 1], [], []]), context)]);
+    const read = await readBackup(old, passphrase);
+    expect(read.ok && read.data.photos).toEqual([]);
+
+    const { store } = await populated();
+    const current = await readBackup(await exportBackup(store, passphrase, FAST), passphrase);
+    if (!current.ok) throw new Error(current.reason);
+    const fresh = new MemoryStore();
+    await restoreBackup(fresh, { ...current.data, photos: [photo, new TextEncoder().encode('<script>')] });
+    expect(await fresh.photoIds()).toEqual([photoId(photo)]);
   });
 
   it('skips events in the file that fail verification, and will not overwrite another identity', async () => {

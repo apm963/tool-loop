@@ -7,6 +7,7 @@ export * from './identity';
 export * from './limits';
 export * from './log';
 export * from './message';
+export * from './photo';
 export * from './reducer';
 export * from './sync';
 export type { Custody, LoanLink, OfferRejection } from './rules';

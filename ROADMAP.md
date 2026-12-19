@@ -17,6 +17,8 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 Hosting: live at https://toolloop.mazzy.xyz (S3 behind CloudFront, `infra/hosting.yaml`). Publish with `infra/deploy.sh`.
 
+Since the phases: category suggestions and filtering; make and model; change-aware backup reminders; a forward-compatible event format; single-code handovers; tool photos.
+
 ## Next
 
 7. **Capacitor wrappers.** Not started. Blocked on:
@@ -29,7 +31,6 @@ Hosting: live at https://toolloop.mazzy.xyz (S3 behind CloudFront, `infra/hostin
 
 - Per-tool or per-circle visibility; leaving a circle or removing a member.
 - Keeping received borrow requests in an inbox.
-- Photo thumbnails. The event format has the field; capture, resize and blob sync are not built.
 - Editing the display name.
 - Multiple devices per identity.
 
@@ -39,4 +40,7 @@ Hosting: live at https://toolloop.mazzy.xyz (S3 behind CloudFront, `infra/hostin
 - Whether iOS grants persistent storage to the installed app.
 - Safe link length through WhatsApp and SMS.
 - Live sync between phones on different networks, including mobile data.
+- The denser single-code handover (QR version 25) between real phone cameras and screens.
+- Taking and cropping a photo on a phone, including that rotation comes out right and that WebP or JPEG is produced.
+- Category suggestions (the browser's native list) on iOS and Android.
 - Camera scanning on iOS Safari and Android Chrome (only verified in desktop Chrome with a simulated camera).

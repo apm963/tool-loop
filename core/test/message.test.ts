@@ -83,7 +83,7 @@ describe('bundle', () => {
     // Build the sealed payload by hand, as a malicious member holding the key could.
     const circleBytes = hexToBytes(circle);
     const context = concatBytes(utf8ToBytes('toolloop/v1/bundle'), circleBytes);
-    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null, null, null]);
+    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null, null, null, null, null, 'from the future']);
     const bytes = encodeCanonical([1, 2, circleBytes, seal(key, inner, context)]);
     const decoded = decodeMessage(bytes, keyOf);
     if (!decoded.ok) throw new Error(decoded.reason);
@@ -106,11 +106,36 @@ describe('bundle', () => {
     expect(decoded.message.label).toBe('Cordless drill');
   });
 
+  it('carries photo requests and photos', () => {
+    const photo = Uint8Array.of(0xff, 0xd8, 0xff, 1, 2, 3);
+    const wants = ['ab'.repeat(32), 'cd'.repeat(32)];
+    const decoded = decodeMessage(encodeBundle(key, { events: [], wants, photos: [photo] }), keyOf);
+    if (!decoded.ok || decoded.message.kind !== 'bundle') throw new Error('expected a bundle');
+    expect(decoded.message.wants).toEqual(wants);
+    expect(decoded.message.photos).toEqual([photo]);
+
+    const plain = decodeMessage(encodeBundle(key, { events: [], wants: [], photos: [] }), keyOf);
+    if (!plain.ok || plain.message.kind !== 'bundle') throw new Error('expected a bundle');
+    expect('wants' in plain.message || 'photos' in plain.message).toBe(false);
+  });
+
+  it('rejects malformed photo requests and photos', () => {
+    const circleBytes = hexToBytes(circle);
+    const context = concatBytes(utf8ToBytes('toolloop/v1/bundle'), circleBytes);
+    const wrap = (inner: unknown[]) => encodeCanonical([1, 2, circleBytes, seal(key, encodeCanonical(inner), context)]);
+    for (const tail of [[[new Uint8Array(5)], null], ['x', null], [null, ['not bytes']], [null, 7]]) {
+      expect(decodeMessage(wrap([[], null, null, null, null, ...tail]), keyOf)).toEqual({ ok: false, reason: 'malformed' });
+    }
+    expect(decodeMessage(wrap([[], null, null, null]), keyOf)).toEqual({ ok: false, reason: 'malformed' });
+  });
+
   it('leaves a bundle uncompressed when compressing would not help', () => {
     const kindOf = (bytes: Uint8Array) => (decodeCanonical(bytes) as unknown[])[1];
-    const tiny = encodeBundle(key, { events: [] });
-    expect(kindOf(tiny)).toBe(2);
-    expect(decodeMessage(tiny, keyOf).ok).toBe(true);
+    // Random bytes stand in for an image, which is already compressed.
+    const noise = newCircleKey();
+    const dense = encodeBundle(key, { events: [], photos: [concatBytes(noise, noise.slice().reverse(), newCircleKey())] });
+    expect(kindOf(dense)).toBe(2);
+    expect(decodeMessage(dense, keyOf).ok).toBe(true);
     const wordy = createTool(alice, { name: 'Drill', notes: 'again and again and '.repeat(20) }, { now: 1 });
     expect(kindOf(encodeBundle(key, { events: [wordy] }))).toBe(3);
   });

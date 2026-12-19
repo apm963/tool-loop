@@ -2,6 +2,7 @@ import type { PublicKey, ToolId } from '@toolloop/core';
 import { createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { Session } from '../session';
 import { describeEntry, endOfDay, formatDate, whereabouts } from '../ui/format';
+import { Photo } from '../ui/Photo';
 import { Share } from '../ui/Share';
 import { ToolForm } from './ToolForm';
 
@@ -62,7 +63,7 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
           <Match when={mode().name === 'edit'}>
             <h1>Edit tool</h1>
             <ToolForm
-              categories={props.session.categories().map((c) => c.label)}
+              session={props.session}
               initial={view()}
               submitLabel="Save changes"
               onCancel={() => setMode({ name: 'view' })}
@@ -171,6 +172,9 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
             <button type="button" class="back" onClick={() => props.onBack()}>
               ← Back
             </button>
+            <Show when={view().photo}>
+              <Photo session={props.session} id={view().photo} name={view().name} large />
+            </Show>
             <h1>{view().name}</h1>
             <Show when={view().category}>
               {(category) => <p class="category">{props.session.categoryLabel(category())}</p>}

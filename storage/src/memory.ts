@@ -16,6 +16,7 @@ export class MemoryStore implements Store {
   private readonly events = new Map<EventId, Uint8Array>();
   private readonly circles = new Map<CircleId, StoredCircle>();
   private backup: BackupRecord | null = null;
+  private readonly photos = new Map<string, Uint8Array>();
   private settings: Settings = DEFAULT_SETTINGS;
 
   async loadIdentity(): Promise<StoredIdentity | null> {
@@ -45,6 +46,22 @@ export class MemoryStore implements Store {
     this.circles.set(circle.id, { ...circle });
   }
 
+  async putPhoto(id: string, bytes: Uint8Array): Promise<void> {
+    this.photos.set(id, bytes.slice());
+  }
+
+  async getPhoto(id: string): Promise<Uint8Array | null> {
+    return this.photos.get(id)?.slice() ?? null;
+  }
+
+  async photoIds(): Promise<string[]> {
+    return [...this.photos.keys()];
+  }
+
+  async deletePhoto(id: string): Promise<void> {
+    this.photos.delete(id);
+  }
+
   async loadSettings(): Promise<Settings> {
     return { ...this.settings };
   }
@@ -66,6 +83,7 @@ export class MemoryStore implements Store {
     this.events.clear();
     this.circles.clear();
     this.backup = null;
+    this.photos.clear();
     this.settings = DEFAULT_SETTINGS;
   }
 }

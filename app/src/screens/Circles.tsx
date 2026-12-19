@@ -3,7 +3,7 @@ import { createSignal, For, Show } from 'solid-js';
 import { MAX_DISPLAY_NAME, type Session } from '../session';
 import { Share } from '../ui/Share';
 
-type Sharing = { circle: CircleId; kind: 'invite' | 'sync'; message: Uint8Array };
+type Sharing = { circle: CircleId; kind: 'invite' | 'sync' | 'photos'; message: Uint8Array };
 
 export function Circles(props: { session: Session; onScan(): void }) {
   const [name, setName] = createSignal('');
@@ -23,7 +23,18 @@ export function Circles(props: { session: Session; onScan(): void }) {
     }
   };
 
-  const share = (circle: CircleId, kind: Sharing['kind']) => {
+  const sharePhotos = async (circle: CircleId) => {
+    setError('');
+    try {
+      const message = await props.session.photosMessage(circle);
+      if (message) setSharing({ circle, kind: 'photos', message });
+      else setError('You have no photos of this circle\'s tools to send.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const share = (circle: CircleId, kind: 'invite' | 'sync') => {
     setError('');
     try {
       const message = kind === 'invite' ? props.session.inviteMessage(circle) : props.session.syncMessage(circle);
@@ -38,12 +49,14 @@ export function Circles(props: { session: Session; onScan(): void }) {
       when={!sharing()}
       fallback={
         <>
-          <h1>{sharing()!.kind === 'invite' ? 'Invite to circle' : 'Sync'}</h1>
+          <h1>{{ invite: 'Invite to circle', sync: 'Sync', photos: 'Send photos' }[sharing()!.kind]}</h1>
           <Share
             message={sharing()!.message}
-            fileName={sharing()!.kind === 'invite' ? 'toolloop-invite' : 'toolloop-sync'}
+            fileName={`toolloop-${sharing()!.kind}`}
             hint={
-              sharing()!.kind === 'invite'
+              sharing()!.kind === 'photos'
+                ? 'Photos are too big for codes, so send this as a file to another member. They open it from their Scan screen. With live sync on at both ends, photos arrive without this.'
+                : sharing()!.kind === 'invite'
                 ? 'Anyone who gets this can join the circle and see what its members share, so send it only to the person you mean. After they join, scan the code their app shows.'
                 : 'Have another member scan this. It tells their app what you already have; it will show a code back with anything you are missing, and you may be asked to do the same once more.'
             }
@@ -114,6 +127,9 @@ export function Circles(props: { session: Session; onScan(): void }) {
                   </p>
                 </Show>
                 <div class="actions">
+                  <button type="button" onClick={() => void sharePhotos(circle.id)}>
+                    Send photos
+                  </button>
                   <button type="button" onClick={() => share(circle.id, 'sync')}>
                     Sync
                   </button>

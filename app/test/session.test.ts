@@ -11,7 +11,7 @@ import {
 } from '@toolloop/core';
 import { MemoryStore, type Persistence, type Store } from '@toolloop/storage';
 import { frameCount, HANDOVER_FRAME_BYTES } from '@toolloop/transport';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { openSession, type Incoming, type Session, type SessionDeps } from '../src/session';
 
 let clock = 1_000;
@@ -21,6 +21,7 @@ function deps(overrides: Partial<SessionDeps> = {}): SessionDeps {
     checkPersistence: async () => 'best-effort',
     requestPersistence: async () => 'persistent',
     restart: () => {},
+    objectUrl: (bytes) => `blob:test/${bytes.length}`,
     ...overrides,
   };
 }
@@ -149,6 +150,10 @@ describe('identity and inventory', () => {
       loadEvents: () => backing.loadEvents(),
       loadCircles: () => backing.loadCircles(),
       saveCircle: (c) => backing.saveCircle(c),
+      putPhoto: (id, bytes) => backing.putPhoto(id, bytes),
+      getPhoto: (id) => backing.getPhoto(id),
+      photoIds: () => backing.photoIds(),
+      deletePhoto: (id) => backing.deletePhoto(id),
       loadSettings: () => backing.loadSettings(),
       saveSettings: (s) => backing.saveSettings(s),
       lastBackup: () => backing.lastBackup(),
@@ -894,5 +899,104 @@ describe('details', () => {
     const reopened = await openSession(store, deps());
     expect(reopened.tools()[0]?.make).toBe('DeWalt');
     expect(reopened.tools()[0]?.model).toBeUndefined();
+  });
+});
+
+describe('photos', () => {
+  /** Bytes that pass for a small JPEG. The length makes each one distinct. */
+  const jpeg = (length: number) => Uint8Array.from({ length }, (_, i) => [0xff, 0xd8, 0xff][i] ?? (i * 7) & 0xff);
+  const shown = (session: Session, id: string | undefined) => vi.waitFor(() => expect(session.photoUrl(id)).not.toBeNull());
+
+  it('saves a photo with a tool and shows it, loading it from storage on demand', async () => {
+    const store = new MemoryStore();
+    const session = await device('Adam', store);
+    const id = await session.storePhoto(jpeg(500));
+    await session.addTool({ name: 'Drill', photo: id });
+    expect(session.tools()[0]?.photo).toBe(id);
+    await shown(session, id);
+    expect(session.photoUrl(id)).toBe('blob:test/500');
+    expect(session.photoUrl(undefined)).toBeNull();
+    expect(session.photoUrl('ab'.repeat(32))).toBeNull();
+    expect(session.previewUrl(jpeg(40))).toBe('blob:test/40');
+
+    const reopened = await openSession(store, deps());
+    expect(reopened.photoUrl(id)).toBeNull(); // not loaded yet
+    await shown(reopened, id);
+  });
+
+  it('refuses things that are not small images', async () => {
+    const session = await device('Adam');
+    await expect(session.storePhoto(new TextEncoder().encode('<svg onload=alert(1)>'))).rejects.toThrow(/could not be used/);
+    await expect(session.storePhoto(jpeg(100_001))).rejects.toThrow(/could not be used/);
+    expect(session.previewUrl(new Uint8Array([1, 2, 3]))).toBeNull();
+  });
+
+  it('does not send photos with an ordinary sync, but does as a file', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    const id = await alice.storePhoto(jpeg(900));
+    await alice.addTool({ name: 'Drill', photo: id });
+    await alice.addTool({ name: 'Saw' });
+    const circle = await pair(alice, bob);
+
+    // Bob knows the drill has a photo, and that he does not have it.
+    expect(bob.catalog()[0]?.tools.find((t) => t.name === 'Drill')?.photo).toBe(id);
+    expect(bob.photoUrl(id)).toBeNull();
+    expect(alice.syncMessage(circle).length).toBeLessThan(600);
+    expect(await bob.photosMessage(circle)).toBeNull();
+
+    const file = await alice.photosMessage(circle);
+    expect(file).not.toBeNull();
+    const result = expectKind(await bob.receive(file!), 'synced');
+    expect(result).toMatchObject({ photos: 1, added: 0, reply: null });
+    await shown(bob, id);
+    // Bob can now pass it on himself: whoever has a photo can share it.
+    expect(await bob.photosMessage(circle)).not.toBeNull();
+    // Receiving it again changes nothing.
+    expect(expectKind(await bob.receive(file!), 'synced').photos).toBe(0);
+  });
+
+  it('keeps only photos that a known tool refers to and that match their fingerprint', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    const id = await alice.storePhoto(jpeg(900));
+    await alice.addTool({ name: 'Drill', photo: id });
+    const circle = await pair(alice, bob);
+    const invite = decodeMessage(alice.inviteMessage(circle), () => undefined);
+    if (!invite.ok || invite.message.kind !== 'invite') throw new Error('expected invite');
+
+    const junk = encodeBundle(invite.message.key, {
+      events: [],
+      photos: [jpeg(901), new TextEncoder().encode('not an image at all'), jpeg(200_000)],
+    });
+    expect(expectKind(await bob.receive(junk), 'synced').photos).toBe(0);
+    expect(await bob.photosMessage(circle)).toBeNull();
+  });
+
+  it('drops a replaced photo at the next start, and carries current ones through a backup', async () => {
+    const store = new MemoryStore();
+    const session = await device('Adam', store);
+    const first = await session.storePhoto(jpeg(500));
+    await session.addTool({ name: 'Drill', photo: first });
+    const second = await session.storePhoto(jpeg(600));
+    await session.editTool(session.tools()[0]!.tool, { name: 'Drill', photo: second, listing: 'listed' });
+    expect((await store.photoIds()).sort()).toEqual([first, second].sort());
+
+    await openSession(store, deps());
+    expect(await store.photoIds()).toEqual([second]);
+
+    const file = await session.backup('correct horse battery');
+    const newPhone = new MemoryStore();
+    await (await openSession(newPhone, deps())).restore(file, 'correct horse battery');
+    const restored = await openSession(newPhone, deps());
+    await shown(restored, second);
+  });
+
+  it('removes a photo when the tool is saved without one', async () => {
+    const session = await device('Adam');
+    const id = await session.storePhoto(jpeg(500));
+    await session.addTool({ name: 'Drill', photo: id });
+    await session.editTool(session.tools()[0]!.tool, { name: 'Drill', listing: 'listed' });
+    expect(session.tools()[0]?.photo).toBeUndefined();
   });
 });

@@ -1,11 +1,21 @@
-import { circleIdOf, decodeCanonical, encodeCanonical, openEvent, seal, unseal, type SignedEvent } from '@toolloop/core';
+import {
+  circleIdOf,
+  decodeCanonical,
+  encodeCanonical,
+  isPhoto,
+  openEvent,
+  photoId,
+  seal,
+  unseal,
+  type SignedEvent,
+} from '@toolloop/core';
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import type { Store, StoredCircle, StoredIdentity } from './store';
 
 /**
  * A backup file is everything on the device (identity key, circle keys, every
- * event) encrypted under a key derived from a passphrase.
+ * event, tool photos) encrypted under a key derived from a passphrase.
  *
  * scrypt makes each passphrase guess expensive in both time and memory, which
  * matters because whoever gets the file can guess offline for as long as they
@@ -27,6 +37,8 @@ export interface BackupData {
   circles: StoredCircle[];
   /** Wire bytes of every event. */
   events: Uint8Array[];
+  /** Tool photos, as raw image bytes. */
+  photos: Uint8Array[];
 }
 
 export type BackupFailure = 'not-a-backup' | 'unsupported-version' | 'wrong-passphrase';
@@ -39,13 +51,20 @@ function deriveKey(passphrase: string, salt: Uint8Array, logN: number): Promise<
 /** Reads everything from the store and encrypts it. Does not record that a backup was made. */
 export async function exportBackup(store: Store, passphrase: string, logN = DEFAULT_LOG_N): Promise<Uint8Array> {
   if (passphrase.length < MIN_PASSPHRASE) throw new Error(`Use a passphrase of at least ${MIN_PASSPHRASE} characters.`);
-  const [identity, circles, events] = await Promise.all([store.loadIdentity(), store.loadCircles(), store.loadEvents()]);
+  const [identity, circles, events, ids] = await Promise.all([
+    store.loadIdentity(),
+    store.loadCircles(),
+    store.loadEvents(),
+    store.photoIds(),
+  ]);
   if (!identity) throw new Error('There is no identity to back up.');
+  const photos = (await Promise.all(ids.map((id) => store.getPhoto(id)))).filter((p) => p !== null);
 
   const plain = encodeCanonical([
     [identity.secretKey, identity.displayName, identity.createdAt],
     circles.map((c) => [c.name, c.key, c.joinedAt]),
     events,
+    photos,
   ]);
   const salt = randomBytes(16);
   const key = await deriveKey(passphrase, salt, logN);
@@ -75,12 +94,13 @@ export async function readBackup(
   // Past this point the contents are authentic: only the passphrase holder could have written them.
   // The shape is still checked, so a file from a buggy or future build fails cleanly.
   try {
-    const [identity, circles, events] = decodeCanonical(plain) as [unknown[], unknown[][], unknown[]];
+    // Photos were added after the first backups were made, so their absence is fine.
+    const [identity, circles, events, photos = []] = decodeCanonical(plain) as [unknown[], unknown[][], unknown[], unknown[]?];
     const [secretKey, displayName, createdAt] = identity;
     if (!(secretKey instanceof Uint8Array) || typeof displayName !== 'string' || typeof createdAt !== 'number') {
       return notABackup;
     }
-    const data: BackupData = { identity: { secretKey, displayName, createdAt }, circles: [], events: [] };
+    const data: BackupData = { identity: { secretKey, displayName, createdAt }, circles: [], events: [], photos: [] };
     for (const [name, key, joinedAt] of circles) {
       if (typeof name !== 'string' || !(key instanceof Uint8Array) || typeof joinedAt !== 'number') return notABackup;
       data.circles.push({ id: circleIdOf(key), name, key, joinedAt });
@@ -88,6 +108,10 @@ export async function readBackup(
     for (const wire of events) {
       if (!(wire instanceof Uint8Array)) return notABackup;
       data.events.push(wire);
+    }
+    for (const photo of photos) {
+      if (!(photo instanceof Uint8Array)) return notABackup;
+      data.photos.push(photo);
     }
     return { ok: true, data };
   } catch {
@@ -98,6 +122,7 @@ export async function readBackup(
 /**
  * Writes a backup into a store, which must not already hold a different
  * identity. Events are verified again; any that fail are skipped and counted.
+ * Photos that are not recognisable images are left out.
  */
 export async function restoreBackup(store: Store, data: BackupData): Promise<{ events: number; skipped: number }> {
   await store.saveIdentity(data.identity);
@@ -110,5 +135,9 @@ export async function restoreBackup(store: Store, data: BackupData): Promise<{ e
     else skipped++;
   }
   await store.appendEvents(events);
+  for (const photo of data.photos) {
+    const id = photoId(photo);
+    if (isPhoto(id, photo)) await store.putPhoto(id, photo);
+  }
   return { events: events.length, skipped };
 }

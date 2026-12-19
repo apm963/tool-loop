@@ -1,5 +1,7 @@
 import type { Listing, ToolDetails, ToolView } from '@toolloop/core';
 import { createSignal, For, Show } from 'solid-js';
+import type { Session } from '../session';
+import { Cropper } from '../ui/Cropper';
 
 // Mirrors the limits in core's event schema, so the browser stops over-long input before signing does.
 const MAX_NAME = 100;
@@ -9,8 +11,7 @@ const MAX_MAKE = 40;
 const MAX_MODEL = 60;
 
 export function ToolForm(props: {
-  /** Categories to suggest. Anything else may still be typed. */
-  categories: string[];
+  session: Session;
   /** Present when editing. Editing also offers the listing choice. */
   initial?: ToolView;
   submitLabel: string;
@@ -23,6 +24,16 @@ export function ToolForm(props: {
   const [model, setModel] = createSignal(props.initial?.model ?? '');
   const [notes, setNotes] = createSignal(props.initial?.notes ?? '');
   const [listing, setListing] = createSignal<Listing>(props.initial?.listing ?? 'listed');
+  // The photo is either the one already saved, a fresh crop waiting to be saved, or none.
+  const [photo, setPhoto] = createSignal<{ saved: string } | { fresh: Uint8Array; url: string | null } | null>(
+    props.initial?.photo ? { saved: props.initial.photo } : null,
+  );
+  const [picked, setPicked] = createSignal<File>();
+  const photoUrl = () => {
+    const current = photo();
+    if (!current) return null;
+    return 'saved' in current ? props.session.photoUrl(current.saved) : current.url;
+  };
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
 
@@ -32,7 +43,9 @@ export function ToolForm(props: {
     setBusy(true);
     setError('');
     try {
-      const photo = props.initial?.photo;
+      const current = photo();
+      // A fresh crop is saved only now, so abandoning the form leaves nothing behind.
+      const photoId = !current ? undefined : 'saved' in current ? current.saved : await props.session.storePhoto(current.fresh);
       await props.onSubmit({
         name: name(),
         category: category(),
@@ -40,7 +53,7 @@ export function ToolForm(props: {
         model: model(),
         notes: notes(),
         listing: listing(),
-        ...(photo ? { photo } : {}),
+        ...(photoId ? { photo: photoId } : {}),
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -49,7 +62,44 @@ export function ToolForm(props: {
   };
 
   return (
+    <Show
+      when={!picked()}
+      fallback={
+        <Cropper
+          file={picked()!}
+          onCancel={() => setPicked(undefined)}
+          onDone={(bytes) => {
+            setPhoto({ fresh: bytes, url: props.session.previewUrl(bytes) });
+            setPicked(undefined);
+          }}
+        />
+      }
+    >
     <form onSubmit={submit}>
+      <div class="photo-field">
+        <Show when={photoUrl()} fallback={<span class="photo placeholder large" aria-hidden="true" />}>
+          {(url) => <img class="photo large" src={url()} alt="Photo of this tool" />}
+        </Show>
+        <div class="stack">
+          <label class="file-button">
+            {photo() ? 'Change photo' : 'Add a photo'}
+            <input
+              type="file"
+              name="photo"
+              accept="image/*"
+              onChange={(e) => {
+                setPicked(e.currentTarget.files?.[0]);
+                e.currentTarget.value = '';
+              }}
+            />
+          </label>
+          <Show when={photo()}>
+            <button type="button" onClick={() => setPhoto(null)}>
+              Remove photo
+            </button>
+          </Show>
+        </div>
+      </div>
       <label>
         Name
         <input name="name" value={name()} onInput={(e) => setName(e.currentTarget.value)} maxLength={MAX_NAME} required />
@@ -65,7 +115,7 @@ export function ToolForm(props: {
           autocomplete="off"
         />
         <datalist id="category-suggestions">
-          <For each={props.categories}>{(label) => <option value={label} />}</For>
+          <For each={props.session.categories()}>{(c) => <option value={c.label} />}</For>
         </datalist>
       </label>
       <div class="pair">
@@ -119,5 +169,6 @@ export function ToolForm(props: {
         </button>
       </div>
     </form>
+    </Show>
   );
 }

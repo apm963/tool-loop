@@ -8,12 +8,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
 import { openSession, type Session } from '../src/session';
 
+// jsdom has no image decoding or canvas, so the two functions that need them are replaced.
+vi.mock('../src/ui/thumbnail', () => ({
+  loadImage: async () => ({ width: 4000, height: 3000, close() {} }),
+  renderThumbnail: async () => Uint8Array.from({ length: 300 }, (_, i) => [0xff, 0xd8, 0xff][i] ?? i & 0xff),
+}));
+HTMLCanvasElement.prototype.getContext = (() => ({ fillRect() {}, drawImage() {} })) as never;
+
 let restarts = 0;
 const deps = {
   now: () => 1_700_000_000_000,
   checkPersistence: async () => 'best-effort' as const,
   requestPersistence: async () => 'best-effort' as const,
   restart: () => void restarts++,
+  objectUrl: (bytes: Uint8Array) => `blob:test/${bytes.length}`,
 };
 
 let dispose: (() => void) | undefined;
@@ -38,7 +46,10 @@ const text = () => document.body.textContent ?? '';
 const seen = (expected: string | RegExp) => vi.waitFor(() => expect(text()).toMatch(expected));
 
 function button(label: string): HTMLButtonElement {
-  const found = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(label));
+  // Tool cards begin with a decorative photo or initial, so they are matched on their name.
+  const found = [...document.querySelectorAll('button')].find(
+    (b) => b.textContent?.trim().startsWith(label) || b.querySelector('strong')?.textContent?.startsWith(label),
+  );
   if (!found) throw new Error(`no button "${label}" in: ${text()}`);
   return found;
 }
@@ -549,6 +560,44 @@ describe('circles and lending', () => {
     expect(shown.some((t) => t?.includes('"41": "brushless"'))).toBe(true);
     expect(shown.some((t) => t?.includes('"60": "recalled by maker"'))).toBe(true);
     expect(text()).toContain('Must be understood, from Adam');
+  });
+
+  it('makes every photo go through the crop step, and shows the result on the tool', async () => {
+    await mount();
+    await onboard('Adam');
+    button('Add tool').click();
+    type('name', 'Drill');
+
+    const pick = () => {
+      const input = field('photo');
+      Object.defineProperty(input, 'files', { value: [new File([new Uint8Array(10)], 'IMG_0001.jpg')], configurable: true });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    pick();
+    await seen('Frame the tool');
+    // The form is replaced by the crop step: there is no way to submit without finishing or cancelling it.
+    expect(document.querySelector('form')).toBeNull();
+    button('Cancel').click();
+    expect(field('name').value).toBe('Drill');
+    expect(document.querySelector('img.photo')).toBeNull();
+
+    pick();
+    await seen('Frame the tool');
+    await vi.waitFor(() => expect(button('Use this photo').disabled).toBe(false));
+    button('Use this photo').click();
+    await vi.waitFor(() => expect(document.querySelector('img.photo')?.getAttribute('src')).toMatch(/^blob:/));
+    expect(text()).toContain('Change photo');
+    submit();
+    await seen('My tools');
+    await vi.waitFor(() => expect(document.querySelector('.tool img.photo')).not.toBeNull());
+
+    // It can be removed again.
+    button('Drill').click();
+    button('Edit details').click();
+    button('Remove photo').click();
+    submit();
+    await seen('History');
+    expect(document.querySelector('img.photo')).toBeNull();
   });
 
   it('explains a code it cannot use', async () => {
