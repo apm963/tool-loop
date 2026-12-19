@@ -5,6 +5,7 @@ import {
   type CircleJoined,
   type EventId,
   type ProfileUpdated,
+  type PushUpdated,
   type PublicKey,
   type SignedEvent,
   type ToolId,
@@ -30,6 +31,8 @@ export class EventLog {
   private readonly viewCache = new Map<ToolId, ToolView | null>();
   /** The winning profile per person: highest rev, then highest id. */
   private readonly profiles = new Map<PublicKey, SignedEvent<ProfileUpdated>>();
+  /** The winning notification address per person, by the same rule as profiles. */
+  private readonly pushes = new Map<PublicKey, SignedEvent<PushUpdated>>();
   /** One join announcement per member per circle: the one with the lowest id, so every device keeps the same one. */
   private readonly joins = new Map<CircleId, Map<PublicKey, SignedEvent<CircleJoined>>>();
 
@@ -57,6 +60,12 @@ export class EventLog {
         profile.event.rev > current.event.rev ||
         (profile.event.rev === current.event.rev && profile.id > current.id);
       if (wins) this.profiles.set(profile.event.author, profile);
+    } else if (event.event.type === 'push.updated') {
+      const push = event as SignedEvent<PushUpdated>;
+      const current = this.pushes.get(push.event.author);
+      const wins =
+        !current || push.event.rev > current.event.rev || (push.event.rev === current.event.rev && push.id > current.id);
+      if (wins) this.pushes.set(push.event.author, push);
     } else if (event.event.type === 'unknown') {
       this.others.push(event as SignedEvent<UnknownEvent>);
     } else {
@@ -128,6 +137,14 @@ export class EventLog {
   /** The event carrying a person's current display name, if they have published one. */
   profile(person: PublicKey): SignedEvent<ProfileUpdated> | undefined {
     return this.profiles.get(person);
+  }
+
+  /**
+   * The event stating where a person's device can be notified. It may say
+   * nowhere: check its `target`.
+   */
+  push(person: PublicKey): SignedEvent<PushUpdated> | undefined {
+    return this.pushes.get(person);
   }
 
   /** The circles this log has seen anyone join. */

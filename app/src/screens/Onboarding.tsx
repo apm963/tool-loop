@@ -41,7 +41,10 @@ export function Onboarding(props: { session: Session; onCreated?(): void }) {
   return (
     <main class="page">
       <h1>ToolLoop</h1>
-      <p>Keep track of who has borrowed whose tools, with no accounts and no servers.</p>
+      <p>
+        Keep track of who has borrowed whose tools, with no accounts
+        {props.session.relayHost ? '. Everything is kept on your own devices.' : ' and no servers.'}
+      </p>
 
       <Show
         when={!restoring()}
@@ -139,7 +142,7 @@ export function Onboarding(props: { session: Session; onCreated?(): void }) {
           </button>
         </form>
       </Show>
-      <About brief />
+      <About brief relayHost={props.session.relayHost} />
     </main>
   );
 }

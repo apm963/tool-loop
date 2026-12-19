@@ -22,6 +22,19 @@ if [[ -z "$BUCKET" || -z "$DISTRIBUTION" ]]; then
   exit 1
 fi
 
+# If a push relay has been deployed (infra/deploy-relay.sh), build the app to use it.
+# Otherwise this is the purely peer-to-peer build. See docs/push-relay.md.
+RELAY_STACK="${TOOLLOOP_RELAY_STACK:-toolloop-relay}"
+RELAY_URL="$(aws cloudformation describe-stacks --profile "$PROFILE" --region "$REGION" --stack-name "$RELAY_STACK" \
+  --query "Stacks[0].Outputs[?OutputKey=='RelayUrl'].OutputValue" --output text 2>/dev/null || true)"
+if [[ -n "$RELAY_URL" && "$RELAY_URL" != "None" ]]; then
+  export VITE_PUSH_RELAY_URL="$RELAY_URL"
+  echo "Building with the push relay at $RELAY_URL"
+else
+  unset VITE_PUSH_RELAY_URL
+  echo "Building without a push relay (peer-to-peer only)"
+fi
+
 (cd "$ROOT" && npm test && npm run build)
 
 # Files under assets/ have a content hash in their name, so they can be cached

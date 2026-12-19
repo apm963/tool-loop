@@ -10,11 +10,12 @@ import {
   type StoredIdentity,
 } from './store';
 
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const META = 'meta';
 const EVENTS = 'events';
 const CIRCLES = 'circles';
 const PHOTOS = 'photos';
+const INBOX = 'inbox';
 const IDENTITY_KEY = 'identity';
 const BACKUP_KEY = 'lastBackupAt';
 const SETTINGS_KEY = 'settings';
@@ -104,6 +105,22 @@ export class IndexedDbStore implements Store {
     await committed(tx);
   }
 
+  async addInbox(message: Uint8Array): Promise<void> {
+    const tx = (await this.open()).transaction(INBOX, 'readwrite');
+    tx.objectStore(INBOX).add(message);
+    await committed(tx);
+  }
+
+  async takeInbox(): Promise<Uint8Array[]> {
+    // Read and clear in one transaction, so a message arriving meanwhile is neither lost nor read twice.
+    const tx = (await this.open()).transaction(INBOX, 'readwrite');
+    const store = tx.objectStore(INBOX);
+    const messages = await result<Uint8Array[]>(store.getAll());
+    store.clear();
+    await committed(tx);
+    return messages.map((message) => new Uint8Array(message));
+  }
+
   async loadSettings(): Promise<Settings> {
     const tx = (await this.open()).transaction(META, 'readonly');
     const saved = await result<Partial<Settings> | undefined>(tx.objectStore(META).get(SETTINGS_KEY));
@@ -132,8 +149,8 @@ export class IndexedDbStore implements Store {
   }
 
   async clear(): Promise<void> {
-    const tx = (await this.open()).transaction([META, EVENTS, CIRCLES, PHOTOS], 'readwrite');
-    for (const name of [META, EVENTS, CIRCLES, PHOTOS]) tx.objectStore(name).clear();
+    const tx = (await this.open()).transaction([META, EVENTS, CIRCLES, PHOTOS, INBOX], 'readwrite');
+    for (const name of [META, EVENTS, CIRCLES, PHOTOS, INBOX]) tx.objectStore(name).clear();
     await committed(tx);
   }
 
@@ -148,6 +165,7 @@ export class IndexedDbStore implements Store {
         }
         if (event.oldVersion < 2) request.result.createObjectStore(CIRCLES, { keyPath: 'id' });
         if (event.oldVersion < 3) request.result.createObjectStore(PHOTOS);
+        if (event.oldVersion < 4) request.result.createObjectStore(INBOX, { autoIncrement: true });
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);

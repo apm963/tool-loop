@@ -46,6 +46,13 @@ export function admit(
       else refused++;
       continue;
     }
+    if (e.type === 'push.updated') {
+      const current = log.push(e.author);
+      const wins = !current || e.rev > current.event.rev || (e.rev === current.event.rev && event.id > current.id);
+      if (wins) accepted.push(event);
+      else refused++;
+      continue;
+    }
     if (e.type === 'circle.joined') {
       const current = log.joinEvents(e.circle).find((j) => j.event.author === e.author);
       if (!current || event.id < current.id) accepted.push(event);

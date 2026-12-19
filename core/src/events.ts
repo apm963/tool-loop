@@ -120,7 +120,31 @@ export interface CircleJoined {
   ts: number;
 }
 
-export type SocialEvent = ProfileUpdated | CircleJoined;
+/**
+ * Where a person's device can be sent notifications, or, with no address, a
+ * statement that it no longer can. Last-writer-wins on `rev`, like a display
+ * name. Shared only with fellow circle members, who need it to notify them.
+ */
+export interface PushUpdated {
+  type: 'push.updated';
+  author: PublicKey;
+  extra?: ExtraFields;
+  ts: number;
+  rev: number;
+  /** The three parts of a Web Push subscription. Present together or not at all. */
+  target?: PushTarget;
+}
+
+export interface PushTarget {
+  /** The device's address at its browser vendor's push service. */
+  endpoint: string;
+  /** The device's public key for push encryption (hex, 65 bytes). */
+  p256dh: string;
+  /** The device's push authentication secret (hex, 16 bytes). */
+  auth: string;
+}
+
+export type SocialEvent = ProfileUpdated | CircleJoined | PushUpdated;
 
 /**
  * An event from a newer version of the app that this version cannot interpret:
@@ -160,7 +184,7 @@ export interface SignedEvent<E extends LogEvent = LogEvent> {
 export function isToolEvent(signed: SignedEvent): signed is SignedEvent<ToolScoped> {
   const { event } = signed;
   if (event.type === 'unknown') return event.tool !== undefined;
-  return event.type !== 'profile.updated' && event.type !== 'circle.joined';
+  return event.type !== 'profile.updated' && event.type !== 'circle.joined' && event.type !== 'push.updated';
 }
 
 export function toolOf(signed: SignedEvent<ToolScoped>): ToolId {

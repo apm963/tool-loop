@@ -1,5 +1,5 @@
 import type { PublicKey, ToolId } from '@toolloop/core';
-import { createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from 'solid-js';
 import { Activity } from './screens/Activity';
 import { Browse, BorrowRequest } from './screens/Browse';
 import { Circles } from './screens/Circles';
@@ -43,6 +43,30 @@ export function App(props: { session: Session; initialMessage?: Uint8Array }) {
     if (message) void receive(message);
   };
   if (props.session.profile()) takePending();
+
+  /**
+   * Takes in whatever arrived by notification while the app was closed. If one
+   * of them needs a decision (an offer, a borrow request), go straight to it,
+   * unless the user is in the middle of something else.
+   */
+  const drainInbox = async () => {
+    if (!props.session.profile()) return;
+    const arrived = await props.session.takeInbox();
+    const actionable = arrived.reverse().find((incoming) => incoming.kind === 'offer' || incoming.kind === 'request');
+    const idle = ['tools', 'browse', 'circles', 'activity', 'you'].includes(route().name);
+    if (actionable && idle) setRoute({ name: 'incoming', incoming: actionable });
+  };
+  onMount(() => {
+    void drainInbox();
+    const onVisible = () => document.visibilityState === 'visible' && void drainInbox();
+    const onWorker = (event: MessageEvent) => (event.data as { type?: string } | null)?.type === 'toolloop-inbox' && void drainInbox();
+    document.addEventListener('visibilitychange', onVisible);
+    navigator.serviceWorker?.addEventListener('message', onWorker);
+    onCleanup(() => {
+      document.removeEventListener('visibilitychange', onVisible);
+      navigator.serviceWorker?.removeEventListener('message', onWorker);
+    });
+  });
 
   const tab = () => {
     const current = route();

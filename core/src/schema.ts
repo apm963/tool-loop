@@ -49,6 +49,9 @@ const K = {
   circle: 18,
   make: 19,
   model: 21,
+  pushEndpoint: 23,
+  pushKey: 25,
+  pushAuth: 27,
 } as const;
 
 const KNOWN_KEYS: ReadonlySet<number> = new Set(Object.values(K));
@@ -63,6 +66,8 @@ const TYPE_CODES = {
   'tool.updated': 5,
   'profile.updated': 6,
   'circle.joined': 7,
+  // Odd, so versions from before notifications existed keep it, pass it on, and ignore it.
+  'push.updated': 9,
 } as const;
 const LISTING_CODES = { listed: 1, paused: 2, retired: 3 } as const;
 const OUTCOME_CODES = { returned: 1, lost: 2 } as const;
@@ -73,6 +78,7 @@ const MAX_NOTES = 500;
 const MAX_MAKE = 40;
 const MAX_MODEL = 60;
 export const MAX_DISPLAY_NAME = 40;
+const MAX_ENDPOINT = 1024;
 
 /**
  * Largest payload accepted. Comfortably above any event this version can
@@ -143,6 +149,15 @@ export function encodePayload(event: LogEvent): Uint8Array {
     case 'circle.joined':
       f.set(K.circle, bytes(event.circle));
       f.set(K.ts, event.ts);
+      break;
+    case 'push.updated':
+      f.set(K.ts, event.ts);
+      f.set(K.rev, event.rev);
+      if (event.target) {
+        f.set(K.pushEndpoint, event.target.endpoint);
+        f.set(K.pushKey, bytes(event.target.p256dh));
+        f.set(K.pushAuth, bytes(event.target.auth));
+      }
       break;
   }
   const encoded = encodeCanonical(f);
@@ -254,6 +269,19 @@ function decodeKnown(code: number, author: PublicKey, r: Fields): Exclude<LogEve
       };
     case TYPE_CODES['circle.joined']:
       return { type: 'circle.joined', author, circle: r.hex(K.circle, 16) as CircleId, ts: r.uint(K.ts) };
+    case TYPE_CODES['push.updated']: {
+      const base = {
+        type: 'push.updated' as const,
+        author,
+        ts: r.uint(K.ts),
+        rev: r.uint(K.rev) || r.fail(K.rev, 'expected a revision of 1 or more'),
+      };
+      // The three parts of a subscription are useless apart, so they come together or not at all.
+      if (!r.has(K.pushEndpoint) && !r.has(K.pushKey) && !r.has(K.pushAuth)) return base;
+      const endpoint = r.text(K.pushEndpoint, MAX_ENDPOINT);
+      if (!/^https:\/\/[^\s/]+\//.test(endpoint)) r.fail(K.pushEndpoint, 'expected an https address');
+      return { ...base, target: { endpoint, p256dh: r.hex(K.pushKey, 65), auth: r.hex(K.pushAuth, 16) } };
+    }
     default:
       return undefined;
   }
@@ -297,6 +325,10 @@ class Fields {
   raw(key: number): unknown {
     this.seen.add(key);
     return this.map.get(key);
+  }
+
+  has(key: number): boolean {
+    return this.map.has(key);
   }
 
   /** Keys present in the event that nothing has read. */

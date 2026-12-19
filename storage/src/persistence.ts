@@ -7,9 +7,17 @@
  */
 export type Persistence = 'persistent' | 'best-effort' | 'unsupported';
 
-type Manager = Pick<StorageManager, 'persist' | 'persisted'>;
+/**
+ * The part of the browser's storage manager used here. Declared rather than
+ * borrowed from the DOM types because this file is also compiled for service
+ * workers, where the type has no `persist`.
+ */
+interface Manager {
+  persist?(): Promise<boolean>;
+  persisted?(): Promise<boolean>;
+}
 
-const browserManager = (): Manager | undefined => globalThis.navigator?.storage;
+const browserManager = (): Manager | undefined => (globalThis.navigator as { storage?: Manager } | undefined)?.storage;
 
 export async function checkPersistence(manager: Manager | undefined = browserManager()): Promise<Persistence> {
   if (!manager?.persisted) return 'unsupported';

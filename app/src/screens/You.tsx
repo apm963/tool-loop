@@ -21,6 +21,8 @@ export function You(props: { session: Session; profile: Person }) {
   const [note, setNote] = createSignal('');
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
+  const [notifying, setNotifying] = createSignal(false);
+  const [notifyError, setNotifyError] = createSignal('');
 
   const backup = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -79,6 +81,53 @@ export function You(props: { session: Session; profile: Person }) {
             directly. The relays cannot read anything you share, but they and your circle members' devices can see
             your internet address. It will not connect on every network; scanning codes always works.
           </p>
+        </section>
+      </Show>
+
+      <Show when={props.session.notifications().available}>
+        <section>
+          <h2>Notifications</h2>
+          <Show
+            when={props.session.notifications().supported}
+            fallback={
+              <p>
+                This browser cannot receive notifications as it is. On an iPhone or iPad, add ToolLoop to your Home
+                Screen and open it from there, then come back to this page.
+              </p>
+            }
+          >
+            <label class="check">
+              <input
+                type="checkbox"
+                name="notifications"
+                checked={props.session.notifications().enabled}
+                disabled={notifying()}
+                onChange={(e) => {
+                  const box = e.currentTarget;
+                  setNotifying(true);
+                  setNotifyError('');
+                  void props.session
+                    .setNotifications(box.checked)
+                    .catch((error: unknown) => {
+                      setNotifyError(error instanceof Error ? error.message : String(error));
+                      box.checked = props.session.notifications().enabled;
+                    })
+                    .finally(() => setNotifying(false));
+                }}
+              />
+              <span>Notify me when someone hands me a tool, accepts mine, or asks to borrow one</span>
+            </label>
+            <Show when={notifyError()}>
+              <p class="error" role="alert">
+                {notifyError()}
+              </p>
+            </Show>
+            <p class="muted">
+              Works when ToolLoop is closed. Your circle members' apps are given an address for this device, and what
+              they send passes, encrypted, through a relay at {props.session.relayHost} and your browser maker's
+              notification service. Neither can read it. Both can see that this device received something, and when.
+            </p>
+          </Show>
         </section>
       </Show>
 
@@ -169,7 +218,7 @@ export function You(props: { session: Session; profile: Person }) {
 
       <section>
         <h2>About ToolLoop</h2>
-        <About />
+        <About relayHost={props.session.relayHost} />
       </section>
 
       <section>

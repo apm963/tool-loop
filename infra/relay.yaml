@@ -1,0 +1,158 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  ToolLoop push relay - a stateless Lambda function that forwards
+  already-encrypted notifications to browser push services. Optional - the app
+  works without it. See docs/push-relay.md.
+
+Parameters:
+  AppOrigin:
+    Type: String
+    Default: https://toolloop.mazzy.xyz
+    AllowedPattern: '^https://[a-z0-9.-]+$'
+    Description: The one web address allowed to call the relay from a browser.
+  ContactUrl:
+    Type: String
+    Default: https://github.com/apm963/tool-loop
+    AllowedPattern: '^(https://|mailto:).+$'
+    Description: >-
+      Sent to push services with every message so they can reach whoever runs
+      this relay about misuse. An https address or a mailto address.
+  MaxConcurrency:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 100
+    Description: >-
+      How many requests may be in flight at once. This is the ceiling on both
+      traffic and cost - beyond it callers are turned away.
+  AlertEmail:
+    Type: String
+    Default: ''
+    Description: >-
+      If set, AWS emails this address when the account's monthly spend passes
+      MonthlyBudgetUsd. Leave empty for no budget alarm.
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: The spend, in US dollars per month, that triggers the alarm.
+
+Conditions:
+  HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      # The function logs only a push service host name and a status per request.
+      RetentionInDays: 14
+
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: relay
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub '${LogGroup.Arn}:*'
+              # The function creates its signing key on first use and reads it
+              # thereafter. It can touch this one parameter and no other.
+              - Sid: OwnSigningKey
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:PutParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/vapid-keys'
+
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      Description: Forwards encrypted ToolLoop notifications to browser push services
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 15
+      ReservedConcurrentExecutions: !Ref MaxConcurrency
+      Role: !GetAtt Role.Arn
+      LoggingConfig:
+        LogGroup: !Ref LogGroup
+      Environment:
+        Variables:
+          VAPID_PARAMETER: !Sub '/${AWS::StackName}/vapid-keys'
+          VAPID_SUBJECT: !Ref ContactUrl
+      # A stand-in. infra/deploy-relay.sh uploads the real code from relay/src
+      # after the stack exists, and stack updates leave that code alone.
+      Code:
+        ZipFile: |
+          exports.handler = async () => ({ statusCode: 503, body: 'relay code not deployed yet' });
+
+  FunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt Function.Arn
+      # Open to the internet by design - there are no accounts to authenticate.
+      # What a caller can do with it is limited inside the function.
+      AuthType: NONE
+      Cors:
+        AllowOrigins: [!Ref AppOrigin]
+        AllowMethods: [GET, POST]
+        AllowHeaders: [content-type]
+        MaxAge: 86400
+
+  PublicUrlAccess:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  PublicInvokeViaUrl:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  Budget:
+    Type: AWS::Budgets::Budget
+    Condition: HasAlertEmail
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  RelayUrl:
+    Description: Address of the relay, for the app's VITE_PUSH_RELAY_URL build setting
+    Value: !GetAtt FunctionUrl.FunctionUrl
+  FunctionName:
+    Description: The function that infra/deploy-relay.sh uploads code to
+    Value: !Ref Function

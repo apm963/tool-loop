@@ -188,6 +188,12 @@ export function ToolDetail(props: {
                       </p>
                     </Match>
                     <Match when={true}>
+                      <Show when={props.session.canNotify(share().toKey)}>
+                        <p role="status">
+                          {share().to} has been sent a notification and can accept from it. If you are together, they
+                          can scan this instead.
+                        </p>
+                      </Show>
                       <Share
                         message={share().message}
                         hint={`Ask ${share().to} to scan this. Nothing is recorded until they accept. Their app will then show a code: scan it to finish.`}

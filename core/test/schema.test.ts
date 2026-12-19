@@ -229,9 +229,9 @@ describe('events from newer versions', () => {
         [K.ts, 77],
         [50, new Map<unknown, unknown>([[1, 'nested'], ['k', [new Uint8Array([255])]]])],
       ]);
-    expect(unknownOf(encodeCanonical(fields(9)))).toEqual({
+    expect(unknownOf(encodeCanonical(fields(99)))).toEqual({
       type: 'unknown',
-      code: 9,
+      code: 99,
       critical: false,
       author: alice.publicKey,
       tool: id('11'),

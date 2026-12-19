@@ -7,6 +7,8 @@ import type {
   OwnerReclaim,
   ProfileUpdated,
   PublicKey,
+  PushTarget,
+  PushUpdated,
   SignedEvent,
   ToolCreated,
   ToolUpdated,
@@ -70,6 +72,26 @@ export function updateProfile(
     ts: now,
     rev: (current?.event.rev ?? 0) + 1,
     name,
+  };
+  return signEvent(event, identity.secretKey);
+}
+
+/**
+ * Publishes where this person's device can be notified, or, with `null`, that
+ * it no longer can. `current` is the record being replaced, if any.
+ */
+export function updatePush(
+  identity: Identity,
+  current: SignedEvent<PushUpdated> | undefined,
+  target: PushTarget | null,
+  now: number,
+): SignedEvent<PushUpdated> {
+  const event: PushUpdated = {
+    type: 'push.updated',
+    author: identity.publicKey,
+    ts: now,
+    rev: (current?.event.rev ?? 0) + 1,
+    ...(target ? { target } : {}),
   };
   return signEvent(event, identity.secretKey);
 }

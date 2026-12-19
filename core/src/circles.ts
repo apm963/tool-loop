@@ -78,6 +78,11 @@ export function circleScope(log: EventLog, circle: CircleId): SignedEvent[] {
     const profile = log.profile(person);
     if (profile) events.push(profile);
   }
+  // Where to notify each member. Members only: it lets whoever has it ring that person's phone.
+  for (const member of members) {
+    const push = log.push(member);
+    if (push) events.push(push);
+  }
   for (const event of log.events()) {
     if (!members.has(event.event.author)) continue;
     if (isToolEvent(event) ? !covered.has(toolOf(event)) : event.event.type === 'unknown') events.push(event);

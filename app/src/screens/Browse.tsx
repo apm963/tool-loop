@@ -73,6 +73,7 @@ export function BorrowRequest(props: { session: Session; tool: ToolId; onDone():
   const [note, setNote] = createSignal('');
   const [message, setMessage] = createSignal<Uint8Array | null>(null);
   const [error, setError] = createSignal('');
+  const [notified, setNotified] = createSignal(false);
   const tool = () => props.session.tool(props.tool);
   const owner = () => {
     const view = tool();
@@ -82,7 +83,11 @@ export function BorrowRequest(props: { session: Session; tool: ToolId; onDone():
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
     try {
-      setMessage(props.session.requestMessage(props.tool, note()));
+      const request = props.session.requestMessage(props.tool, note());
+      setMessage(request);
+      // If the owner takes notifications, the request goes straight to their phone as well.
+      const view = tool();
+      if (view) void props.session.notify(view.owner, request).then(setNotified);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -117,6 +122,9 @@ export function BorrowRequest(props: { session: Session; tool: ToolId; onDone():
       >
         {(bytes) => (
           <>
+            <Show when={notified()}>
+              <p role="status">{owner()} has been sent a notification with your request. You do not need to send it again.</p>
+            </Show>
             <Share
               message={bytes()}
               hint={`Send this to ${owner()}. It is only a request: nothing changes until they hand the tool over.`}

@@ -97,6 +97,20 @@ describe.each(implementations)('%s', (_name, make) => {
     expect(await open().photoIds()).toEqual([]);
   });
 
+  it('holds messages that arrive while the app is closed, and hands them over once, in order', async () => {
+    const open = make();
+    expect(await open().takeInbox()).toEqual([]);
+    await open().addInbox(Uint8Array.of(1));
+    await open().addInbox(Uint8Array.of(2, 2));
+    const taken = await open().takeInbox();
+    expect(taken).toEqual([Uint8Array.of(1), Uint8Array.of(2, 2)]);
+    expect(taken[0]).toBeInstanceOf(Uint8Array);
+    expect(await open().takeInbox()).toEqual([]);
+    await open().addInbox(Uint8Array.of(3));
+    await open().clear();
+    expect(await open().takeInbox()).toEqual([]);
+  });
+
   it('remembers when the last backup was made', async () => {
     const open = make();
     expect(await open().lastBackup()).toBeNull();
@@ -154,6 +168,8 @@ describe('openLog', () => {
       loadEvents: async () => [wire, corrupt],
       loadCircles: async () => [],
       saveCircle: async () => {},
+      addInbox: async () => {},
+      takeInbox: async () => [],
       putPhoto: async () => {},
       getPhoto: async () => null,
       photoIds: async () => [],
@@ -200,18 +216,21 @@ describe('IndexedDbStore upgrade', () => {
     expect(await store.photoIds()).toEqual([]);
     await store.putPhoto('aa', Uint8Array.of(1));
     expect(await store.getPhoto('aa')).toEqual(Uint8Array.of(1));
+    await store.addInbox(Uint8Array.of(9));
+    expect(await store.takeInbox()).toEqual([Uint8Array.of(9)]);
   });
 });
 
 describe('IndexedDbStore values written by earlier versions', () => {
   const seed = (idb: IDBFactory, key: string, value: unknown) =>
     new Promise<void>((resolve, reject) => {
-      const request = idb.open('test', 3);
+      const request = idb.open('test', 4);
       request.onupgradeneeded = () => {
         request.result.createObjectStore('meta');
         request.result.createObjectStore('events', { keyPath: 'id' });
         request.result.createObjectStore('circles', { keyPath: 'id' });
         request.result.createObjectStore('photos');
+        request.result.createObjectStore('inbox', { autoIncrement: true });
       };
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {

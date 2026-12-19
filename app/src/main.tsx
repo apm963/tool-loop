@@ -1,11 +1,12 @@
 import { checkPersistence, IndexedDbStore, requestPersistence } from '@toolloop/storage';
-import { fromLink, joinTrystero } from '@toolloop/transport';
+import { fromLink, joinTrystero, webPushGateway } from '@toolloop/transport';
 import { render } from 'solid-js/web';
 import { App } from './App';
 import { openSession } from './session';
 import './styles.css';
 
 const root = document.getElementById('root')!;
+const relayUrl: string | undefined = import.meta.env.VITE_PUSH_RELAY_URL || undefined;
 
 // A link someone sent carries its message after the '#'. Take it, then clear
 // it from the address bar so a reload or a shared screenshot does not repeat it.
@@ -20,6 +21,8 @@ try {
     restart: () => location.reload(),
     // Needs WebRTC. Without it the setting is simply not offered.
     ...('RTCPeerConnection' in globalThis ? { joinLive: joinTrystero } : {}),
+    // Set at build time. Without it this is the purely peer-to-peer app, with no notifications.
+    ...(relayUrl ? { push: webPushGateway(relayUrl), relayHost: new URL(relayUrl).host } : {}),
   });
   render(() => <App session={session} {...(initialMessage ? { initialMessage } : {})} />, root);
 } catch (error) {

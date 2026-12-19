@@ -41,7 +41,7 @@ describe('living with newer versions', () => {
   it('keeps and lists an ignorable unknown event, and carries on as normal', () => {
     const w = new World();
     const tool = w.tool(alice);
-    const future = w.add(futureOn(carol, tool, 9));
+    const future = w.add(futureOn(carol, tool, 99));
     w.lend(alice, tool, bob);
     const view = w.view(tool);
     expect(view).toMatchObject({ status: 'onLoan', needsUpdate: false, rejected: [], orphans: [] });
@@ -97,7 +97,7 @@ describe('living with newer versions', () => {
     const tool = source.tool(alice);
     const loan = source.lend(alice, tool, bob);
     source.add(futureOn(bob, tool, 8, loan.id));
-    source.add(futureOn(carol, tool, 9));
+    source.add(futureOn(carol, tool, 99));
     const events = source.log.events();
     const reversed = new EventLog();
     for (const e of [...events].reverse()) reversed.add(e);
@@ -127,7 +127,7 @@ describe('living with newer versions', () => {
   it('admits unknown events, counting tool ones against the tool\'s cap', () => {
     const w = new World();
     const tool = w.tool(alice);
-    const incoming: SignedEvent[] = [futureOn(bob, tool, 9), futureOn(carol, tool, 9), fromTheFuture(bob, (f) => f.set(1, 11))];
+    const incoming: SignedEvent[] = [futureOn(bob, tool, 99), futureOn(carol, tool, 99), fromTheFuture(bob, (f) => f.set(1, 11))];
     expect(admit(w.log, incoming, { toolsPerOwner: 5, eventsPerTool: 2 })).toMatchObject({ refused: 1 });
     expect(admit(w.log, incoming).refused).toBe(0);
   });

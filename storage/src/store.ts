@@ -51,6 +51,13 @@ export interface Store {
   getPhoto(id: string): Promise<Uint8Array | null>;
   photoIds(): Promise<string[]>;
   deletePhoto(id: string): Promise<void>;
+  /**
+   * Holds a message that arrived while the app was closed (a push notification),
+   * for the app to take in when it next opens.
+   */
+  addInbox(message: Uint8Array): Promise<void>;
+  /** Returns everything in the inbox, oldest first, and empties it. */
+  takeInbox(): Promise<Uint8Array[]>;
   loadSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;
   /** The last backup exported from this device, or null if there has never been one. */

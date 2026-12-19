@@ -26,6 +26,7 @@ import {
   summarize,
   syncReply,
   updateProfile,
+  updatePush,
   updateTool,
   type AuthoringErrorCode,
   type BorrowRequest,
@@ -53,7 +54,7 @@ import {
   type Store,
   type StoredCircle,
 } from '@toolloop/storage';
-import { frameCount, HANDOVER_FRAME_BYTES, type JoinLive } from '@toolloop/transport';
+import { frameCount, HANDOVER_FRAME_BYTES, MAX_PUSH_BYTES, type JoinLive, type PushGateway } from '@toolloop/transport';
 import { categoryKey, categoryLabels, tidyCategory } from './categories';
 import { startLive, type LiveSync } from './live';
 import { createSignal, type Accessor } from 'solid-js';
@@ -157,6 +158,13 @@ export interface SessionDeps {
   restart(): void;
   /** How to reach other members over the internet. Leave out where live sync is unavailable. */
   joinLive?: JoinLive;
+  /**
+   * How to send and receive notifications. Present only in a build made with a
+   * relay; without it the app is purely peer-to-peer and offers no notifications.
+   */
+  push?: PushGateway;
+  /** The relay's host name, for telling the user where their notifications pass through. */
+  relayHost?: string;
   /** Turns image bytes into something an <img> can show. Defaults to a browser object URL. */
   objectUrl?(bytes: Uint8Array, type: string): string;
 }
@@ -180,6 +188,16 @@ export interface Session {
   persistence: Accessor<Persistence>;
   backupStatus: Accessor<BackupStatus>;
   /**
+   * The relay this copy of the app was built to use for notifications, or null
+   * for a purely peer-to-peer build. The app describes itself accordingly.
+   */
+  relayHost: string | null;
+  /**
+   * `available`: this build has a relay. `supported`: this browser can receive
+   * notifications as it is running now. `enabled`: this user has turned them on.
+   */
+  notifications: Accessor<{ available: boolean; supported: boolean; enabled: boolean }>;
+  /**
    * Every category worth suggesting: the built-in list plus any in use on tools
    * this user can see, each with the one spelling to show for it.
    */
@@ -202,6 +220,8 @@ export interface Session {
    * there is no need to show them a code for it.
    */
   caughtUp(person: PublicKey): boolean;
+  /** True if this person has notifications on and this build can send them. */
+  canNotify(person: PublicKey): boolean;
   /** True if this user accepted a handover that the tool's records turned out not to support. */
   mismatched(tool: ToolView): boolean;
   /** The spelling to show for a category, however it was typed. */
@@ -241,6 +261,21 @@ export interface Session {
    * for codes or links: it is meant to be sent as a file. Null if there are none.
    */
   photosMessage(circle: CircleId): Promise<Uint8Array | null>;
+  /**
+   * Turns notifications on (asking the browser's permission) or off, and tells
+   * this user's circles where to reach them, or that they no longer can.
+   */
+  setNotifications(enabled: boolean): Promise<void>;
+  /**
+   * Sends a message to someone's device as a notification, if they have
+   * notifications on. Resolves true if it was handed to the relay.
+   */
+  notify(person: PublicKey, message: Uint8Array): Promise<boolean>;
+  /**
+   * Takes in everything that arrived by notification while the app was closed,
+   * and reports what each message was.
+   */
+  takeInbox(): Promise<Incoming[]>;
   /** Turns live sync on or off. The choice is remembered. */
   setLive(enabled: boolean): Promise<void>;
 
@@ -420,6 +455,12 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
         .map(([owner, tools]) => ({ owner: person(owner), tools: tools.sort(byToolName) }))
         .sort((a, b) => byName(a.owner, b.owner));
     }),
+    relayHost: deps.push ? (deps.relayHost ?? 'a relay') : null,
+    notifications: derived(() => ({
+      available: deps.push !== undefined,
+      supported: deps.push?.supported() ?? false,
+      enabled: identity !== null && log.push(identity.publicKey)?.event.target !== undefined,
+    })),
     circles: derived(() => myCircles().map(circleView)),
     waiting: derived(() => {
       const me = identity?.publicKey;
@@ -499,6 +540,8 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
 
     caughtUp: (who) => caughtUpAt().get(who) === version(),
 
+    canNotify: (who) => (version(), deps.push !== undefined && who !== identity?.publicKey && log.push(who)?.event.target !== undefined),
+
     mismatched(tool) {
       const me = identity?.publicKey;
       return tool.rejected.some(({ id }) => {
@@ -569,8 +612,14 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     },
 
     async reclaim(tool, outcome) {
+      const me = requireIdentity();
       const view = requireTool(tool);
-      await commit(authoring(() => reclaimTool(requireIdentity(), view, { outcome }, deps.now())));
+      const signed = authoring(() => reclaimTool(me, view, { outcome }, deps.now()));
+      await commit(signed);
+      // Let whoever the records said had it know that they no longer do.
+      for (const holder of new Set(view.branches.map((branch) => branch.holder))) {
+        if (holder && holder !== me.publicKey) announce(holder, { events: [signed, ...introduction()], focus: signed.id });
+      }
     },
 
     async createCircle(name) {
@@ -588,20 +637,50 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       return circle.id;
     },
 
+    async setNotifications(enabled) {
+      const me = requireIdentity();
+      if (!deps.push) throw new Error('This copy of ToolLoop has no notification relay.');
+      const target = enabled ? await deps.push.subscribe() : null;
+      if (!enabled) await deps.push.unsubscribe();
+      await commit(updatePush(me, log.push(me.publicKey), target, deps.now()));
+    },
+
+    async notify(who, message) {
+      const target = session.canNotify(who) ? log.push(who)?.event.target : undefined;
+      if (!target || !deps.push || message.length > MAX_PUSH_BYTES) return false;
+      return (await deps.push.send(target, message)) === 'sent';
+    },
+
+    async takeInbox() {
+      const results: Incoming[] = [];
+      for (const message of await store.takeInbox()) results.push(await session.receive(message));
+      return results;
+    },
+
     async join(invite) {
       const me = requireIdentity();
       const circle: StoredCircle = { id: invite.circle, name: invite.name, key: invite.key, joinedAt: deps.now() };
       await store.saveCircle(circle);
       circleKeys.set(circle.id, circle);
       const alreadyAnnounced = log.members(circle.id).includes(me.publicKey);
-      await commit(...invite.events, ...(alreadyAnnounced ? [] : [joinCircle(me, circle.id, deps.now())]));
+      const joined = alreadyAnnounced ? null : joinCircle(me, circle.id, deps.now());
+      await commit(...invite.events, ...(joined ? [joined] : []));
       live?.refresh();
+      // Tell the members already known (from the invite) that someone new is here.
+      if (joined) {
+        for (const member of log.members(circle.id)) {
+          if (member !== me.publicKey) announce(member, { events: [joined, ...introduction()], focus: joined.id });
+        }
+      }
       return circle.id;
     },
 
     inviteMessage(id) {
       const circle = requireCircle(id);
-      return encodeInvite({ name: circle.name, key: circle.key, events: introduction(id) });
+      // With where to notify the inviter, if they take notifications, so that
+      // whoever joins can let them know at once.
+      const push = log.push(requireIdentity().publicKey);
+      return encodeInvite({ name: circle.name, key: circle.key, events: [...introduction(id), ...(push ? [push] : [])] });
     },
 
     syncMessage(id) {
@@ -615,7 +694,10 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       sharedCircle(to);
       const signed = authoring(() => offerTransfer(me, view, { to, ...terms }, deps.now()));
       await commit(signed);
-      return session.offerMessage(tool, signed.id);
+      const message = session.offerMessage(tool, signed.id);
+      // The same message that goes in the code, sent ahead as a notification if they take them.
+      void session.notify(to, message);
+      return message;
     },
 
     offerMessage(tool, offer) {
@@ -663,7 +745,9 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       const circle = sharedCircle(offered.event.author);
       await commit(signed);
       const reply = { events: [signed, ...introduction()], focus: signed.id };
-      return firstThatFits(circle, [{ ...reply, summary: summarize(log, circle.id) }, reply]);
+      const message = firstThatFits(circle, [{ ...reply, summary: summarize(log, circle.id) }, reply]);
+      void session.notify(offered.event.author, message);
+      return message;
     },
 
     requestMessage(tool, note) {
@@ -912,6 +996,33 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       .map((v) => v.photo!);
     return [...new Set(ids)].slice(0, MAX_PHOTO_WANTS);
   };
+
+  /**
+   * Notifies one person of something, encrypted with a circle shared with them.
+   * Best effort and never awaited: a notification that cannot be sent is simply not sent.
+   */
+  const announce = (who: PublicKey, bundle: { events: SignedEvent[]; focus: EventId }): void => {
+    if (!session.canNotify(who)) return;
+    try {
+      void session.notify(who, encodeBundle(sharedCircle(who).key, bundle));
+    } catch {
+      // No circle in common with them: nothing to encrypt with, so nothing to send.
+    }
+  };
+
+  // The browser can drop or replace a subscription on its own. If what this device
+  // actually has no longer matches what it told its circles, tell them again.
+  if (identity && deps.push?.supported()) {
+    const published = log.push(identity.publicKey)?.event.target;
+    if (published) {
+      // Only when the device positively has a different one. "None found" can just mean
+      // the service worker is not up yet, and wrongly announcing "off" would be worse.
+      const actual = await deps.push.current().catch(() => null);
+      if (actual && actual.endpoint !== published.endpoint) {
+        await commit(updatePush(identity, log.push(identity.publicKey), actual, deps.now()));
+      }
+    }
+  }
 
   /** Names for tools this device has been offered but not yet been told about. Not kept across restarts. */
   const toolLabels = new Map<ToolId, string>();

@@ -7,6 +7,7 @@
  * - Link: `toLink` / `fromLink`
  * - File: the bytes as they are, saved with `FILE_EXTENSION`
  * - Live: `joinTrystero`, a `JoinLive`, for members who are online at the same time
+ * - Push: `webPushGateway`, for notifying someone whose app is closed, where a relay is configured
  */
 export { base45Decode, base45Encode } from './base45';
 export {
@@ -20,6 +21,7 @@ export {
 } from './frames';
 export { fitsInLink, fromLink, MAX_LINK_LENGTH, toLink } from './link';
 export { joinTrystero, type JoinLive, type LiveHandlers, type LiveRoom } from './live';
+export { MAX_PUSH_BYTES, webPushGateway, type PushGateway, type PushTarget } from './push';
 export { qrImage, type QrImage } from './qr';
 export { startScanner, type Scanner } from './scan';
 

@@ -1,7 +1,7 @@
 {
   "name": "ToolLoop",
   "short_name": "ToolLoop",
-  "description": "Track who has borrowed whose tools. No accounts, no servers.",
+  "description": "Track who has borrowed whose tools among friends. No accounts; your data stays on your devices.",
   "display": "standalone",
   "start_url": ".",
   "scope": ".",

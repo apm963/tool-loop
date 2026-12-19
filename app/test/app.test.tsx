@@ -2,11 +2,11 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { decodeMessage, encodeBundle, encodeCanonical, identityFromSecret, openEvent } from '@toolloop/core';
 import { MemoryStore } from '@toolloop/storage';
-import { toLink, type JoinLive, type LiveHandlers } from '@toolloop/transport';
+import { toLink, type JoinLive, type LiveHandlers, type PushGateway, type PushTarget } from '@toolloop/transport';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
-import { openSession, type Session } from '../src/session';
+import { openSession, type Session, type SessionDeps } from '../src/session';
 
 // jsdom has no image decoding or canvas, so the two functions that need them are replaced.
 vi.mock('../src/ui/thumbnail', () => ({
@@ -37,6 +37,23 @@ function liveNetwork(): JoinLive {
   };
 }
 
+/** A stand-in for the browser's push machinery and the relay. */
+function fakePush(options: { supported?: boolean; allow?: boolean } = {}): PushGateway & { sent: Uint8Array[] } {
+  let target: PushTarget | null = null;
+  const sent: Uint8Array[] = [];
+  return {
+    sent,
+    supported: () => options.supported ?? true,
+    current: async () => target,
+    async subscribe() {
+      if (options.allow === false) throw new Error('Notifications are blocked for ToolLoop.');
+      return (target = { endpoint: 'https://fcm.googleapis.com/fcm/send/me', p256dh: '04' + 'ab'.repeat(64), auth: 'cd'.repeat(16) });
+    },
+    unsubscribe: async () => void (target = null),
+    send: async (_to, payload) => (sent.push(payload), 'sent'),
+  };
+}
+
 let restarts = 0;
 const deps = {
   now: () => 1_700_000_000_000,
@@ -49,10 +66,15 @@ const deps = {
 let dispose: (() => void) | undefined;
 
 /** Renders the app against a store, as a launch (or relaunch) of the PWA would. */
-async function mount(store = new MemoryStore(), initialMessage?: Uint8Array, joinLive?: JoinLive) {
+async function mount(
+  store = new MemoryStore(),
+  initialMessage?: Uint8Array,
+  joinLive?: JoinLive,
+  extra: Partial<SessionDeps> = {},
+) {
   dispose?.();
   document.body.innerHTML = '';
-  const session = await openSession(store, { ...deps, ...(joinLive ? { joinLive } : {}) });
+  const session = await openSession(store, { ...deps, ...(joinLive ? { joinLive } : {}), ...extra });
   dispose = render(() => <App session={session} {...(initialMessage ? { initialMessage } : {})} />, document.body);
   return { store, session };
 }
@@ -741,6 +763,113 @@ describe('circles and lending', () => {
     expect((await declined.store.loadSettings()).liveSync).toBe(false);
     await declined.session.setLive(false);
     await accepted.session.setLive(false);
+  });
+
+  it('describes itself as entirely peer-to-peer, and offers no notifications, when built without a relay', async () => {
+    await mount();
+    expect(text()).toContain('with no accounts and no servers');
+    await onboard('Adam');
+    button('You').click();
+    expect(text()).toContain('entirely peer-to-peer');
+    expect(text()).toContain('no server of its own');
+    expect(text()).not.toContain('relay at');
+    expect(document.querySelector('[name="notifications"]')).toBeNull();
+  });
+
+  it('describes its relay honestly, and offers notifications, when built with one', async () => {
+    const push = fakePush();
+    const { session: me } = await mount(new MemoryStore(), undefined, undefined, { push, relayHost: 'relay.example' });
+    expect(text()).not.toContain('no servers');
+    expect(text()).toContain('Everything is kept on your own devices');
+    await onboard('Adam');
+    button('You').click();
+    expect(text()).toContain('a relay at relay.example forwards encrypted notifications');
+    expect(text()).toContain('cannot read them and keeps nothing');
+    expect(text()).not.toContain('entirely peer-to-peer');
+
+    const box = field('notifications');
+    expect(box.checked).toBe(false);
+    expect(text()).toContain('Both can see that this device received something');
+    box.checked = true;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(me.notifications().enabled).toBe(true));
+    box.checked = false;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(me.notifications().enabled).toBe(false));
+  });
+
+  it('explains when notifications are refused or the browser cannot take them', async () => {
+    const { session: me } = await mount(new MemoryStore(), undefined, undefined, { push: fakePush({ allow: false }), relayHost: 'relay.example' });
+    await onboard('Adam');
+    button('You').click();
+    const box = field('notifications');
+    box.checked = true;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    await seen('Notifications are blocked');
+    expect(box.checked).toBe(false);
+    expect(me.notifications().enabled).toBe(false);
+
+    await mount(new MemoryStore(), undefined, undefined, { push: fakePush({ supported: false }), relayHost: 'relay.example' });
+    await onboard('Eve');
+    button('You').click();
+    expect(text()).toContain('add ToolLoop to your Home');
+    expect(document.querySelector('[name="notifications"]')).toBeNull();
+  });
+
+  it('opens straight to an offer that arrived by notification while the app was closed', async () => {
+    const alice = await friend('Alice');
+    await alice.addTool({ name: 'Ladder' });
+    const circle = await alice.createCircle('Elm Street');
+    const first = await mount();
+    await onboard('Bob');
+    const invite = await first.session.receive(alice.inviteMessage(circle));
+    if (invite.kind !== 'invite') throw new Error('expected invite');
+    await first.session.join(invite.invite);
+    await alice.receive(first.session.syncMessage(circle));
+
+    // The service worker's part: the message is left in the inbox while the app is shut.
+    const offer = await alice.offer(alice.tools()[0]!.tool, first.session.profile()!.publicKey);
+    await first.store.addInbox(offer);
+    await mount(first.store);
+    await seen('Alice is handing you');
+    expect(text()).toContain('Ladder');
+    button('Accept').click();
+    await seen('Accepted');
+  });
+
+  it('tells the giver when the receiver has been notified', async () => {
+    const push = fakePush();
+    const { session: me } = await mount(new MemoryStore(), undefined, undefined, { push, relayHost: 'relay.example' });
+    await onboard('Alice');
+    await me.addTool({ name: 'Ladder' });
+    const circle = await me.createCircle('Elm Street');
+    // Bob takes notifications; his app has told the circle where.
+    const bob = await openSession(new MemoryStore(), { ...deps, push: fakePush(), relayHost: 'relay.example' });
+    await bob.createIdentity('Bob');
+    await bob.setNotifications(true);
+    const invite = await bob.receive(me.inviteMessage(circle));
+    if (invite.kind !== 'invite') throw new Error('expected invite');
+    await bob.join(invite.invite);
+    // A full sync by hand, passing codes back and forth until neither has more to say.
+    let message = bob.syncMessage(circle);
+    let [to, from] = [me, bob];
+    for (let i = 0; i < 6; i++) {
+      const result = await to.receive(message);
+      if (result.kind !== 'synced' || !result.reply) break;
+      message = result.reply;
+      [to, from] = [from, to];
+    }
+    expect(me.canNotify(bob.profile()!.publicKey)).toBe(true);
+    push.sent.length = 0;
+
+    button('My tools').click();
+    button('Ladder').click();
+    button('Lend this').click();
+    submit();
+    await seen('Bob has been sent a notification');
+    expect(push.sent).toHaveLength(1);
+    // The code is still there for when they are standing together.
+    expect(document.querySelector('.qr svg')).toBeTruthy();
   });
 
   it('explains a code it cannot use', async () => {
