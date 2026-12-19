@@ -1,4 +1,5 @@
 /// <reference types="vitest/config" />
+import { execSync } from 'node:child_process';
 import { defineConfig, type Plugin } from 'vite';
 import solid from 'vite-plugin-solid';
 import { LIVE_RELAYS } from '../transport/src/relays.ts';
@@ -37,7 +38,18 @@ function contentSecurityPolicy(): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => ({
+/** Identifies a build, so two people comparing notes can tell whether they run the same one. */
+function appVersion(): string {
+  try {
+    const run = (command: string) => execSync(command, { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    return `${run('git rev-parse --short HEAD')} (${run('git log -1 --format=%cs')})`;
+  } catch {
+    return 'unknown';
+  }
+}
+
+export default defineConfig(({ mode, command }) => ({
+  define: { __APP_VERSION__: JSON.stringify(command === 'build' ? appVersion() : 'dev') },
   // Relative URLs, so the build works from a GitHub Pages sub-path without configuration.
   base: './',
   plugins: [solid(), ...(mode === 'test' ? [] : [contentSecurityPolicy(), serviceWorker()])],

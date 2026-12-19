@@ -1,5 +1,6 @@
 import { createSignal, Show } from 'solid-js';
 import { MAX_DISPLAY_NAME, type Session } from '../session';
+import { About } from '../ui/About';
 
 export function Onboarding(props: { session: Session; onCreated?(): void }) {
   const [restoring, setRestoring] = createSignal(false);
@@ -138,6 +139,7 @@ export function Onboarding(props: { session: Session; onCreated?(): void }) {
           </button>
         </form>
       </Show>
+      <About brief />
     </main>
   );
 }

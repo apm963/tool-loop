@@ -562,3 +562,12 @@ details.more pre {
 .cropper input[type='range'] {
   padding: 0;
 }
+
+a {
+  color: var(--accent);
+}
+
+.about {
+  margin-top: 2rem;
+  font-size: 0.9rem;
+}

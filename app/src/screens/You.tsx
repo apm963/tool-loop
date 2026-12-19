@@ -1,6 +1,7 @@
 import { MIN_PASSPHRASE, type Persistence } from '@toolloop/storage';
 import { createSignal, Show } from 'solid-js';
 import { MAX_REMINDER_DAYS, type Person, type Session } from '../session';
+import { About } from '../ui/About';
 import { saveFile } from '../ui/files';
 import { formatDate } from '../ui/format';
 
@@ -164,6 +165,11 @@ export function You(props: { session: Session; profile: Person }) {
           Make a backup here, open ToolLoop on the new phone and choose “I have a backup file”, then erase this one.
           Do not keep using both: two devices acting as you will create conflicting records.
         </p>
+      </section>
+
+      <section>
+        <h2>About ToolLoop</h2>
+        <About />
       </section>
 
       <section>

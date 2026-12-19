@@ -121,6 +121,10 @@ describe('inventory', () => {
   it('walks from first launch to an inventory that survives a restart', async () => {
     const { store } = await mount();
     expect(text()).toContain('Your identity lives only on this device');
+    // Open source is stated up front, with a link to the code.
+    const source = () => document.querySelector<HTMLAnchorElement>('a[href="https://github.com/apm963/tool-loop"]');
+    expect(text()).toContain('free and open source, under the 0BSD licence');
+    expect(source()).toMatchObject({ target: '_blank', rel: 'noopener noreferrer' });
     await onboard('Adam');
 
     button('Add tool').click();
@@ -148,6 +152,10 @@ describe('inventory', () => {
     button('You').click();
     expect(text()).toMatch(/[0-9a-f]{4}(-[0-9a-f]{4}){3}/);
     expect(text()).toContain('You have never made a backup');
+    expect(text()).toContain('About ToolLoop');
+    expect(text()).toContain('no credit required');
+    expect(text()).toMatch(/Version \S+/);
+    expect(source()?.textContent).toBe('github.com/apm963/tool-loop');
 
     await mount(store);
     expect(text()).not.toContain('Create my identity');
