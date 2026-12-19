@@ -7,8 +7,9 @@ import {
   type ProfileUpdated,
   type PublicKey,
   type SignedEvent,
-  type ToolEvent,
   type ToolId,
+  type ToolScoped,
+  type UnknownEvent,
 } from './events';
 import { reduceTool, type ToolView } from './reducer';
 import { isVerified, openEvent, type OpenFailure } from './sign';
@@ -23,7 +24,9 @@ export type AddWireResult = { ok: true; added: boolean; event: SignedEvent } | {
  */
 export class EventLog {
   private readonly byId = new Map<EventId, SignedEvent>();
-  private readonly byTool = new Map<ToolId, SignedEvent<ToolEvent>[]>();
+  private readonly byTool = new Map<ToolId, SignedEvent<ToolScoped>[]>();
+  /** Events of kinds this version does not know that belong to no tool. Kept only to be passed on. */
+  private readonly others: SignedEvent<UnknownEvent>[] = [];
   private readonly viewCache = new Map<ToolId, ToolView | null>();
   /** The winning profile per person: highest rev, then highest id. */
   private readonly profiles = new Map<PublicKey, SignedEvent<ProfileUpdated>>();
@@ -54,6 +57,8 @@ export class EventLog {
         profile.event.rev > current.event.rev ||
         (profile.event.rev === current.event.rev && profile.id > current.id);
       if (wins) this.profiles.set(profile.event.author, profile);
+    } else if (event.event.type === 'unknown') {
+      this.others.push(event as SignedEvent<UnknownEvent>);
     } else {
       const join = event as SignedEvent<CircleJoined>;
       let members = this.joins.get(join.event.circle);
@@ -84,7 +89,7 @@ export class EventLog {
   }
 
   /** Every event held for a tool, applied or not. */
-  eventsOf(tool: ToolId): SignedEvent<ToolEvent>[] {
+  eventsOf(tool: ToolId): SignedEvent<ToolScoped>[] {
     return [...(this.byTool.get(tool) ?? [])];
   }
 
@@ -113,6 +118,11 @@ export class EventLog {
       .filter(([tool]) => this.view(tool) === null)
       .flatMap(([, events]) => events.map((e) => e.id))
       .sort();
+  }
+
+  /** Events of unknown kinds that are not about any tool. */
+  otherEvents(): SignedEvent<UnknownEvent>[] {
+    return [...this.others];
   }
 
   /** The event carrying a person's current display name, if they have published one. */

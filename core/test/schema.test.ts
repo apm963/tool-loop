@@ -1,3 +1,4 @@
+import { hexToBytes } from '@noble/hashes/utils.js';
 import { describe, expect, it } from 'vitest';
 import { decodeCanonical, encodeCanonical } from '../src/codec';
 import type {
@@ -24,6 +25,8 @@ const created: ToolCreated = {
   nonce: '00'.repeat(16),
   name: 'Cordless drill',
   category: 'Power tools',
+  make: 'DeWalt',
+  model: 'DCD771',
   notes: 'Two batteries in the case',
   photo: 'ab'.repeat(32),
 };
@@ -56,6 +59,8 @@ const updated: ToolUpdated = {
   rev: 3,
   name: 'Cordless drill (18V)',
   category: 'Power tools',
+  make: 'DeWalt',
+  model: 'DCD771C2',
   notes: 'One battery is dead',
   photo: 'cd'.repeat(32),
   listing: 'paused',
@@ -97,13 +102,13 @@ describe('schema', () => {
   });
 
   it('round-trips events without their optional fields', () => {
-    const { category: _c, notes: _n, photo: _p, ...bareTool } = created;
+    const { category: _c, notes: _n, photo: _p, make: _mk, model: _md, ...bareTool } = created;
     const { due: _d, ...bareOffer } = { ...offer, allowReshare: false };
     const { note: _note, ...bareReclaim } = reclaim;
     expect(decodePayload(encodePayload(bareTool))).toEqual(bareTool);
     expect(decodePayload(encodePayload(bareOffer))).toEqual(bareOffer);
     expect(decodePayload(encodePayload(bareReclaim))).toEqual(bareReclaim);
-    const { category: _uc, notes: _un, photo: _up, ...bareUpdate } = { ...updated, listing: 'retired' as const };
+    const { category: _uc, notes: _un, photo: _up, make: _umk, model: _umd, ...bareUpdate } = { ...updated, listing: 'retired' as const };
     expect(decodePayload(encodePayload(bareUpdate))).toEqual(bareUpdate);
   });
 
@@ -124,8 +129,6 @@ describe('schema', () => {
 
   it.each<[string, LogEvent, (f: Map<number, unknown>) => void]>([
     ['unknown version', created, (f) => f.set(K.v, 2)],
-    ['unknown type', created, (f) => f.set(K.type, 9)],
-    ['unknown field', created, (f) => f.set(40, 1)],
     ['missing author', created, (f) => f.delete(K.author)],
     ['author of wrong length', created, (f) => f.set(K.author, new Uint8Array(31))],
     ['author not bytes', created, (f) => f.set(K.author, 'alice')],
@@ -162,6 +165,9 @@ describe('schema', () => {
     ['update missing listing', updated, (f) => f.delete(K.listing)],
     ['update missing tool', updated, (f) => f.delete(K.tool)],
     ['update with a prev', updated, (f) => f.set(K.prev, new Uint8Array(32))],
+    ['an over-long make', created, (f) => f.set(19, 'x'.repeat(41))],
+    ['an over-long model', updated, (f) => f.set(21, 'x'.repeat(61))],
+    ['make on an event that has none', offer, (f) => f.set(19, 'DeWalt')],
     ['profile with revision 0', profile, (f) => f.set(K.rev, 0)],
     ['profile with an over-long name', profile, (f) => f.set(K.name, 'x'.repeat(41))],
     ['profile with a tool field', profile, (f) => f.set(K.tool, new Uint8Array(32))],
@@ -182,5 +188,92 @@ describe('schema', () => {
 
   it('rejects map keys that are not integers', () => {
     expect(() => decodePayload(encodeCanonical(new Map([['v', 1]])))).toThrow(SchemaError);
+  });
+});
+
+describe('events from newer versions', () => {
+  const unknownOf = (bytes: Uint8Array) => {
+    const event = decodePayload(bytes);
+    if (event.type !== 'unknown') throw new Error(`expected unknown, got ${event.type}`);
+    return event;
+  };
+
+  it('keeps an unknown odd field on a known event, and otherwise reads it as normal', () => {
+    const decoded = decodePayload(tamper(created, (f) => f.set(41, 'cordless').set(43, new Uint8Array([1, 2]))));
+    expect(decoded).toEqual({ ...created, extra: { '41': 'cordless', '43': '0102' } });
+  });
+
+  it('treats a known event with an unknown even field as not understood, and critical', () => {
+    const event = unknownOf(tamper(offer, (f) => f.set(40, 7)));
+    expect(event).toMatchObject({
+      type: 'unknown',
+      code: 2,
+      critical: true,
+      author: offer.author,
+      tool: offer.tool,
+      prev: [offer.prev],
+      ts: offer.ts,
+    });
+    // Everything outside the envelope is there to be shown, known fields included.
+    expect(event.fields).toMatchObject({ '11': bob.publicKey, '12': 99, '13': true, '40': 7 });
+  });
+
+  it('reads the envelope of an unknown kind of event: odd codes can be ignored, even ones cannot', () => {
+    const fields = (code: number) =>
+      new Map<number, unknown>([
+        [K.v, 1],
+        [K.type, code],
+        [K.author, hexToBytes(alice.publicKey)],
+        [K.tool, new Uint8Array(32).fill(0x11)],
+        [K.prev, [new Uint8Array(32).fill(0x22), new Uint8Array(32).fill(0x33)]],
+        [K.ts, 77],
+        [50, new Map<unknown, unknown>([[1, 'nested'], ['k', [new Uint8Array([255])]]])],
+      ]);
+    expect(unknownOf(encodeCanonical(fields(9)))).toEqual({
+      type: 'unknown',
+      code: 9,
+      critical: false,
+      author: alice.publicKey,
+      tool: id('11'),
+      prev: [id('22'), id('33')],
+      ts: 77,
+      fields: { '50': { '1': 'nested', k: ['ff'] } },
+    });
+    expect(unknownOf(encodeCanonical(fields(8))).critical).toBe(true);
+  });
+
+  it('accepts an unknown kind of event that is about no tool', () => {
+    const bytes = encodeCanonical(new Map<number, unknown>([[K.v, 1], [K.type, 11], [K.author, hexToBytes(alice.publicKey)], [31, 'hello']]));
+    const event = unknownOf(bytes);
+    expect(event).toEqual({ type: 'unknown', code: 11, critical: false, author: alice.publicKey, fields: { '31': 'hello' } });
+    expect('tool' in event).toBe(false);
+  });
+
+  it('still insists on a sound envelope', () => {
+    const base = () => new Map<number, unknown>([[K.v, 1], [K.type, 9], [K.author, hexToBytes(alice.publicKey)]]);
+    const cases: ((f: Map<number, unknown>) => void)[] = [
+      (f) => f.set(K.tool, new Uint8Array(5)),
+      (f) => f.set(K.prev, 'not an id'),
+      (f) => f.set(K.prev, []),
+      (f) => f.set(K.ts, -1),
+      (f) => f.set(K.author, 'alice'),
+      (f) => f.set(K.v, 2),
+    ];
+    for (const change of cases) {
+      const f = base();
+      change(f);
+      expect(() => decodePayload(encodeCanonical(f))).toThrow(SchemaError);
+    }
+  });
+
+  it('refuses payloads over the size cap, so ignored fields cannot be used to bloat storage', () => {
+    const big = tamper(created, (f) => f.set(41, 'x'.repeat(5000)));
+    expect(() => decodePayload(big)).toThrow(/too large/);
+    expect(decodePayload(tamper(created, (f) => f.set(41, 'x'.repeat(2000)))).type).toBe('tool.created');
+  });
+
+  it('refuses to write an event it does not understand', () => {
+    const event = unknownOf(tamper(offer, (f) => f.set(40, 7)));
+    expect(() => encodePayload(event)).toThrow(SchemaError);
   });
 });

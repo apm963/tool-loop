@@ -1,3 +1,6 @@
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { encodeCanonical, identityFromSecret, openEvent } from '@toolloop/core';
 import { MemoryStore } from '@toolloop/storage';
 import { toLink } from '@toolloop/transport';
 import { render } from 'solid-js/web';
@@ -455,6 +458,97 @@ describe('circles and lending', () => {
     days.dispatchEvent(new Event('change', { bubbles: true }));
     await vi.waitFor(() => expect(me.backupStatus().reminderDays).toBe(30));
     expect(text()).toContain('only reminded if something has changed');
+  });
+
+  it('records make and model and shows them on the tool', async () => {
+    await mount();
+    await onboard('Adam');
+    button('Add tool').click();
+    type('name', 'Drill');
+    type('make', 'DeWalt');
+    type('model', 'DCD771');
+    submit();
+    await seen('Drill');
+    button('Drill').click();
+    expect(text()).toContain('DeWalt DCD771');
+    button('Edit details').click();
+    expect(field('make').value).toBe('DeWalt');
+    expect(field('model').value).toBe('DCD771');
+  });
+
+  it('says plainly when an offer is being accepted on trust, and lists it as waiting for records', async () => {
+    const alice = await friend('Alice');
+    const bob = await friend('Bob');
+    await alice.addTool({ name: 'Ladder' });
+    const ladder = alice.tools()[0]!.tool;
+    const circle = await alice.createCircle('Elm Street');
+    const join = async (session: Session) => {
+      const invite = await session.receive(alice.inviteMessage(circle));
+      if (invite.kind !== 'invite') throw new Error('expected invite');
+      await session.join(invite.invite);
+      await alice.receive(session.syncMessage(circle));
+    };
+    await join(bob);
+    // The ladder goes out and comes back, so it has a history the newcomer lacks.
+    const out = await bob.receive(await alice.offer(ladder, bob.profile()!.publicKey));
+    if (out.kind !== 'offer') throw new Error('expected offer');
+    await alice.receive(await bob.accept(ladder, out.offer.id));
+    await alice.reclaim(ladder, 'returned');
+
+    const { session: me } = await mount();
+    await onboard('Carol');
+    await join(me);
+    await pasteLink(await alice.offer(ladder, me.profile()!.publicKey));
+    await seen('Alice is handing you');
+    expect(text()).toContain("Accepting on Alice's word");
+    button('Accept').click();
+    await seen('Accepted');
+    // The confirmation is a single code.
+    expect(text()).not.toMatch(/Code \d of \d/);
+    button('Done').click();
+    await seen('Waiting for records: sync with Alice');
+    button('Ladder').click();
+    await seen('You accepted this from Alice');
+    expect(text()).not.toContain('Return this');
+
+    // Syncing settles it.
+    const reply = await alice.receive(me.syncMessage(circle));
+    if (reply.kind !== 'synced' || !reply.reply) throw new Error('expected reply');
+    await me.receive(reply.reply);
+    await vi.waitFor(() => expect(text()).not.toContain('You accepted this from Alice'));
+    expect(text()).toContain('Return this');
+  });
+
+  it('shows what a newer version recorded, as raw data, and blocks handovers it cannot judge', async () => {
+    const { store, session: me } = await mount();
+    await onboard('Adam');
+    await me.addTool({ name: 'Drill' });
+    const drill = me.tools()[0]!.tool;
+    // Stand-ins for two things a future version might write: an extra detail, and a new kind of event.
+    const stored = await store.loadIdentity();
+    const identity = identityFromSecret(stored!.secretKey);
+    const future = (fields: Map<number, unknown>) => {
+      const payload = encodeCanonical(fields);
+      const sig = ed25519.sign(concatBytes(utf8ToBytes('toolloop/v1/event'), payload), identity.secretKey);
+      const opened = openEvent(encodeCanonical([payload, sig]));
+      if (!opened.ok) throw new Error(opened.reason);
+      return opened.event;
+    };
+    const base = (code: number) =>
+      new Map<number, unknown>([[0, 1], [1, code], [2, hexToBytes(identity.publicKey)], [3, hexToBytes(drill)], [5, 1_700_000_000_000]]);
+    await store.appendEvents([
+      future(base(5).set(7, 'Drill').set(16, 1).set(17, 1).set(41, 'brushless')),
+      future(base(8).set(60, 'recalled by maker')),
+    ]);
+
+    await mount(store);
+    button('Drill').click();
+    await seen('Update ToolLoop to see this tool properly');
+    expect(text()).toContain('From a newer version of ToolLoop');
+    const shown = [...document.querySelectorAll('details.more pre')].map((pre) => pre.textContent);
+    expect(shown.some((t) => t?.includes('"41": "brushless"'))).toBe(true);
+    expect(shown.some((t) => t?.includes('"60": "recalled by maker"'))).toBe(true);
+    expect(text()).toContain('Must be understood, from Adam');
   });
 
   it('explains a code it cannot use', async () => {

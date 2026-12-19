@@ -1,11 +1,12 @@
 import {
   acceptTransfer,
+  acceptUnverified,
   admit,
   AuthoringError,
-  chainDependencies,
   circleIdOf,
   createTool,
   decodeMessage,
+  detailEvents,
   encodeBundle,
   encodeInvite,
   fingerprint,
@@ -38,6 +39,7 @@ import {
   type ToolDetails,
   type ToolId,
   type ToolView,
+  type TransferOffer,
 } from '@toolloop/core';
 import {
   exportBackup,
@@ -48,7 +50,7 @@ import {
   type Store,
   type StoredCircle,
 } from '@toolloop/storage';
-import { frameCount, type JoinLive } from '@toolloop/transport';
+import { frameCount, HANDOVER_FRAME_BYTES, type JoinLive } from '@toolloop/transport';
 import { categoryKey, categoryLabels, tidyCategory } from './categories';
 import { startLive, type LiveSync } from './live';
 import { createSignal, type Accessor } from 'solid-js';
@@ -74,10 +76,26 @@ export interface CircleView {
   online: number | null;
 }
 
-/** An open offer addressed to this user, however it arrived. */
-export interface WaitingOffer {
-  tool: ToolView;
+/** An open offer addressed to this user, however it arrived, ready to be reviewed. */
+export interface OfferReview {
+  /** Null when this device has not yet received the events that describe the tool. */
+  tool: ToolView | null;
+  toolId: ToolId;
+  name: string;
   offer: PendingOffer;
+  from: Person;
+  /**
+   * True when this device lacks the tool's history and so cannot confirm, yet,
+   * that the records agree the giver holds it.
+   */
+  provisional: boolean;
+}
+
+/** Something this user accepted whose history has not reached this device yet. */
+export interface AwaitingRecords {
+  tool: ToolView | null;
+  toolId: ToolId;
+  name: string;
   from: Person;
 }
 
@@ -97,7 +115,7 @@ export const MAX_REMINDER_DAYS = 365;
 /** What a scanned code, opened link or imported file turned out to be. */
 export type Incoming =
   | { kind: 'invite'; invite: Invite; from: string[]; alreadyMember: boolean }
-  | { kind: 'offer'; tool: ToolView; offer: PendingOffer; from: Person }
+  | ({ kind: 'offer' } & OfferReview)
   /** `reply`, when present, is a sync message to show back: the sender is missing things we have. */
   | { kind: 'transferred'; tool: ToolView; holder: Person | null; reply: Uint8Array | null }
   | { kind: 'request'; tool: ToolView | null; from: Person; request: BorrowRequest }
@@ -126,7 +144,9 @@ export interface Session {
   catalog: Accessor<{ owner: Person; tools: ToolView[] }[]>;
   circles: Accessor<CircleView[]>;
   /** Offers made to this user that they have not yet accepted. */
-  waiting: Accessor<WaitingOffer[]>;
+  waiting: Accessor<OfferReview[]>;
+  /** Handovers this user accepted before their device had the tool's history. They settle at the next sync. */
+  awaitingRecords: Accessor<AwaitingRecords[]>;
   /** Whether live sync can be used here at all, and whether it is switched on. */
   live: Accessor<{ available: boolean; enabled: boolean }>;
   persistence: Accessor<Persistence>;
@@ -148,6 +168,8 @@ export interface Session {
    * `isReturn` separates giving it back from lending it (on) to someone new.
    */
   recipients(tool: ToolView): Recipient[];
+  /** True if this user accepted a handover that the tool's records turned out not to support. */
+  mismatched(tool: ToolView): boolean;
   /** The spelling to show for a category, however it was typed. */
   categoryLabel(category: string): string;
   /** True if any loan of this tool is past its due date. */
@@ -196,6 +218,8 @@ const AUTHORING_MESSAGES: Partial<Record<AuthoringErrorCode, string>> = {
   'reshare-flag-not-owner': 'Only the owner can decide whether a tool may be lent on.',
   'offer-not-pending': 'That offer is no longer open.',
   'offer-not-for-you': 'That offer is for someone else.',
+  'needs-update':
+    'This tool has records from a newer version of ToolLoop. Update the app before changing who has it.',
 };
 
 export async function openSession(store: Store, deps: SessionDeps): Promise<Session> {
@@ -336,8 +360,32 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       return log.views().flatMap((tool) =>
         (tool.current?.pendingOffers ?? [])
           .filter((offer) => offer.to === me)
-          .map((offer) => ({ tool, offer, from: person(offer.from) })),
+          .map((offer) => ({
+            tool,
+            toolId: tool.tool,
+            name: tool.name,
+            offer,
+            from: person(offer.from),
+            provisional: false,
+          })),
       );
+    }),
+    awaitingRecords: derived(() => {
+      const me = identity?.publicKey;
+      return log.events().flatMap((accept) => {
+        if (accept.event.type !== 'transfer.accept' || accept.event.author !== me) return [];
+        const tool = log.view(accept.event.tool);
+        if (tool && !tool.orphans.includes(accept.id)) return [];
+        const offer = log.get(accept.event.prev);
+        return [
+          {
+            tool,
+            toolId: accept.event.tool,
+            name: tool?.name ?? toolLabels.get(accept.event.tool) ?? 'A tool',
+            from: person(offer?.event.author ?? accept.event.author),
+          },
+        ];
+      });
     }),
     live: () => ({ available: deps.joinLive !== undefined, enabled: liveEnabled() }),
     persistence,
@@ -383,6 +431,13 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
         .sort((a, b) => Number(b.isReturn) - Number(a.isReturn) || byName(a.person, b.person));
     },
 
+    mismatched(tool) {
+      const me = identity?.publicKey;
+      return tool.rejected.some(({ id }) => {
+        const event = log.get(id)?.event;
+        return event?.type === 'transfer.accept' && event.author === me;
+      });
+    },
     categoryLabel: (category) => (version(), labels().get(categoryKey(category)) ?? tidyCategory(category)),
     overdue: (tool) => isOverdue(tool, deps.now()),
 
@@ -464,23 +519,51 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     },
 
     offerMessage(tool, offer) {
-      const pending = requireTool(tool).current?.pendingOffers.find((o) => o.id === offer);
-      if (!pending) throw new Error('That offer is no longer open.');
+      const view = requireTool(tool);
+      const pending = view.current?.pendingOffers.find((o) => o.id === offer);
+      const signed = log.get(offer);
+      if (!pending || !signed) throw new Error('That offer is no longer open.');
       const circle = sharedCircle(pending.to);
-      // On a sub-loan the receiver may never have met the owner, so send the owner's name too.
-      const owner = log.profile(requireTool(tool).owner);
-      const events = new Set([...chainDependencies(log, offer), ...introduction(), ...(owner ? [owner] : [])]);
-      return handshake(circle, { events: [...events], focus: offer });
+
+      // A handover must fit one code, so it carries no history: the receiver
+      // either has it already or accepts on trust until they next sync. What
+      // it does carry is, in order of what gets dropped first when space is
+      // short: our summary, the owner's name, the tool's latest details, and
+      // finally the tool's creation, leaving just its name as a label.
+      const [created, update] = detailEvents(log, tool);
+      const owner = log.profile(view.owner);
+      const intro = introduction();
+      const summary = summarize(log, circle.id);
+      const unique = (...events: (SignedEvent | undefined)[]) => [...new Set(events.filter((e) => e !== undefined))];
+      return firstThatFits(circle, [
+        { events: unique(signed, created, update, ...intro, owner), focus: offer, summary },
+        { events: unique(signed, created, update, ...intro, owner), focus: offer },
+        { events: unique(signed, created, update, ...intro), focus: offer },
+        { events: unique(signed, created, ...intro), focus: offer, label: view.name },
+        { events: unique(signed, ...intro), focus: offer, label: view.name },
+        { events: [signed], focus: offer, label: view.name },
+      ]);
     },
 
     async accept(tool, offer) {
       const me = requireIdentity();
-      const view = requireTool(tool);
-      const from = view.current?.pendingOffers.find((o) => o.id === offer)?.from;
-      const signed = authoring(() => acceptTransfer(me, view, offer));
-      const circle = sharedCircle(from!);
+      const view = log.view(tool);
+      const offered = log.get(offer) as SignedEvent<TransferOffer> | undefined;
+      if (offered?.event.type !== 'transfer.offer' || offered.event.tool !== tool) {
+        throw new Error('That offer is no longer open.');
+      }
+      const verifiable = view?.current?.pendingOffers.some((o) => o.id === offer) ?? false;
+      const historyMissing = !view || view.orphans.includes(offer);
+      // With the history in hand, the offer is checked against it. Without it, the
+      // acceptance is signed on the giver's word and checked when the history arrives.
+      const signed = authoring(() => {
+        if (view && (verifiable || !historyMissing)) return acceptTransfer(me, view, offer);
+        return acceptUnverified(me, offered);
+      });
+      const circle = sharedCircle(offered.event.author);
       await commit(signed);
-      return handshake(circle, { events: [signed, ...introduction()], focus: signed.id });
+      const reply = { events: [signed, ...introduction()], focus: signed.id };
+      return firstThatFits(circle, [{ ...reply, summary: summarize(log, circle.id) }, reply]);
     },
 
     requestMessage(tool, note) {
@@ -584,24 +667,36 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
 
       const focus = message.focus ? log.get(message.focus) : undefined;
       if (focus?.event.type === 'transfer.offer') {
-        const view = log.view(focus.event.tool);
-        const from = person(focus.event.author);
-        if (!view) return { kind: 'error', message: 'This offer is for a tool this device knows nothing about.' };
-        if (view.rejected.some((r) => r.id === focus.id)) {
+        const offered = focus.event;
+        const view = log.view(offered.tool);
+        const from = person(offered.author);
+        if (message.label) toolLabels.set(offered.tool, message.label);
+        if (view?.rejected.some((r) => r.id === focus.id)) {
           return { kind: 'error', message: `This offer from ${from.name} is not valid, so it cannot be accepted.` };
         }
-        if (focus.event.to !== identity.publicKey) {
-          return { kind: 'error', message: `This offer is for ${person(focus.event.to).name}, not you.` };
+        if (offered.to !== identity.publicKey) {
+          return { kind: 'error', message: `This offer is for ${person(offered.to).name}, not you.` };
         }
-        if (view.orphans.includes(focus.id)) {
-          return {
-            kind: 'error',
-            message: `This device is missing part of this tool's history. Ask ${from.name} to sync with you first.`,
-          };
+        const pending = view?.current?.pendingOffers.find((o) => o.id === focus.id);
+        const historyMissing = !view || view.orphans.includes(focus.id);
+        if (view && !pending && !historyMissing) {
+          return { kind: 'transferred', tool: view, holder: holderOf(view), reply };
         }
-        const offer = view.current?.pendingOffers.find((o) => o.id === focus.id);
-        if (!offer) return { kind: 'transferred', tool: view, holder: holderOf(view), reply };
-        return { kind: 'offer', tool: view, offer, from };
+        return {
+          kind: 'offer',
+          tool: view,
+          toolId: offered.tool,
+          name: view?.name ?? message.label ?? 'A tool',
+          from,
+          provisional: !pending,
+          offer: pending ?? {
+            id: focus.id,
+            from: offered.author,
+            to: offered.to,
+            allowReshare: offered.allowReshare,
+            ...(offered.due !== undefined ? { due: offered.due } : {}),
+          },
+        };
       }
       if (focus?.event.type === 'transfer.accept') {
         const view = log.view(focus.event.tool);
@@ -614,14 +709,22 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     },
   };
 
+  /** Names for tools this device has been offered but not yet been told about. Not kept across restarts. */
+  const toolLabels = new Map<ToolId, string>();
+
+  type BundleContents = Parameters<typeof encodeBundle>[1];
+
   /**
-   * A handover message, with our summary riding along when it is free: that
-   * is, when it does not push the message into another QR code.
+   * Encodes the first of several versions of a handover message that fits in
+   * a single code. The last is always small enough.
    */
-  const handshake = (circle: StoredCircle, bundle: { events: SignedEvent[]; focus: EventId }): Uint8Array => {
-    const plain = encodeBundle(circle.key, bundle);
-    const withSummary = encodeBundle(circle.key, { ...bundle, summary: summarize(log, circle.id) });
-    return frameCount(withSummary) <= frameCount(plain) ? withSummary : plain;
+  const firstThatFits = (circle: StoredCircle, candidates: BundleContents[]): Uint8Array => {
+    let encoded: Uint8Array = new Uint8Array();
+    for (const candidate of candidates) {
+      encoded = encodeBundle(circle.key, candidate);
+      if (frameCount(encoded, HANDOVER_FRAME_BYTES) === 1) break;
+    }
+    return encoded;
   };
 
   /** One spelling per category, from the tools this user can see. */
@@ -645,9 +748,13 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     const typed = tidyCategory(details.category ?? '');
     const category = labels().get(categoryKey(typed)) ?? typed;
     const notes = details.notes?.trim();
+    const make = details.make?.trim();
+    const model = details.model?.trim();
     return {
       name: details.name.trim(),
       ...(category ? { category } : {}),
+      ...(make ? { make } : {}),
+      ...(model ? { model } : {}),
       ...(notes ? { notes } : {}),
       ...(details.photo ? { photo: details.photo } : {}),
     };

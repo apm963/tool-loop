@@ -1,13 +1,15 @@
 import type {
   ChainEvent,
   EventId,
+  ExtraFields,
   Listing,
   PublicKey,
   SignedEvent,
-  ToolEvent,
   ToolId,
+  ToolScoped,
   ToolUpdated,
   TransferOffer,
+  UnknownEvent,
 } from './events';
 import {
   applyTransfer,
@@ -75,11 +77,25 @@ export type HistoryEntry =
       settledDispute: boolean;
     };
 
+/** An event on this tool that this version of the app cannot interpret, kept for display. */
+export interface Unrecognised {
+  id: EventId;
+  author: PublicKey;
+  /** True if its author marked it as something that must be understood before acting on the tool. */
+  critical: boolean;
+  ts?: number;
+  fields: ExtraFields;
+}
+
 export interface ToolView {
   tool: ToolId;
   owner: PublicKey;
   name: string;
   category?: string;
+  make?: string;
+  model?: string;
+  /** Details from a newer version of the app that this one does not know how to show properly. */
+  extra?: ExtraFields;
   notes?: string;
   photo?: string;
   listing: Listing;
@@ -97,6 +113,14 @@ export interface ToolView {
    * tool, entries from all branches are interleaved.
    */
   history: HistoryEntry[];
+  /**
+   * True when someone with standing over this tool has recorded something this
+   * version must understand and does not. The state shown may be out of date,
+   * and no custody change should be recorded until the app is updated.
+   */
+  needsUpdate: boolean;
+  /** Events this version cannot interpret, critical or not. */
+  unrecognised: Unrecognised[];
   /** Events that can never apply, with the reason. */
   rejected: Rejection[];
   /** Events whose parents have not arrived yet. */
@@ -109,15 +133,18 @@ export interface ToolView {
  *
  * Returns null when the tool's `tool.created` event is not among them.
  */
-export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolEvent>>): ToolView | null {
-  let root: SignedEvent<ToolEvent> | undefined;
+export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolScoped>>): ToolView | null {
+  let root: SignedEvent<ToolScoped> | undefined;
   const chain: SignedEvent<ChainEvent>[] = [];
   const updates: SignedEvent<ToolUpdated>[] = [];
+  const unknown: SignedEvent<UnknownEvent>[] = [];
   for (const e of events) {
     if (e.event.type === 'tool.created') {
       if (e.id === tool) root = e;
     } else if (e.event.type === 'tool.updated') {
       updates.push(e as SignedEvent<ToolUpdated>);
+    } else if (e.event.type === 'unknown') {
+      unknown.push(e as SignedEvent<UnknownEvent>);
     } else {
       chain.push(e as SignedEvent<ChainEvent>);
     }
@@ -256,11 +283,21 @@ export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolEvent>
     }));
   const current = branches.length === 1 ? branches[0]! : null;
 
+  // Anyone in a circle can sign an event naming this tool. Only let it freeze
+  // the tool if it comes from someone who has had a real part in its custody:
+  // the owner, anyone it has passed through, or anyone it is on offer to.
+  const standing = new Set<PublicKey>([owner]);
+  for (const entry of history) if (entry.kind === 'transfer') standing.add(entry.from).add(entry.to);
+  for (const { offer } of offers.values()) standing.add(offer.to);
+
   return {
     tool,
     owner,
     name: details.name,
     ...(details.category !== undefined ? { category: details.category } : {}),
+    ...(details.make !== undefined ? { make: details.make } : {}),
+    ...(details.model !== undefined ? { model: details.model } : {}),
+    ...(details.extra !== undefined ? { extra: details.extra } : {}),
     ...(details.notes !== undefined ? { notes: details.notes } : {}),
     ...(details.photo !== undefined ? { photo: details.photo } : {}),
     listing: latest?.event.listing ?? 'listed',
@@ -270,6 +307,16 @@ export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolEvent>
     current,
     branches,
     history: history.sort((a, b) => depth.get(a.id)! - depth.get(b.id)! || byId(a, b)),
+    needsUpdate: unknown.some((u) => u.event.critical && standing.has(u.event.author)),
+    unrecognised: unknown
+      .map((u) => ({
+        id: u.id,
+        author: u.event.author,
+        critical: u.event.critical,
+        fields: u.event.fields,
+        ...(u.event.ts !== undefined ? { ts: u.event.ts } : {}),
+      }))
+      .sort(byId),
     rejected: [...rejected].map(([id, reason]) => ({ id, reason })).sort(byId),
     orphans: chain
       .map((e) => e.id)

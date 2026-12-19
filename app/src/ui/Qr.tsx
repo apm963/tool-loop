@@ -4,12 +4,12 @@ import { createMemo, createSignal, onCleanup, Show } from 'solid-js';
 const FRAME_MS = 450;
 
 /** Shows one QR code, or cycles through several when a message needs more than one. */
-export function Qr(props: { frames: string[] }) {
+export function Qr(props: { frames: string[]; correction?: 'low' | 'medium' }) {
   const [index, setIndex] = createSignal(0);
   const timer = setInterval(() => setIndex((i) => (i + 1) % props.frames.length), FRAME_MS);
   onCleanup(() => clearInterval(timer));
 
-  const image = createMemo(() => qrImage(props.frames[index() % props.frames.length]!));
+  const image = createMemo(() => qrImage(props.frames[index() % props.frames.length]!, props.correction));
 
   return (
     <figure class="qr">

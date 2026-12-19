@@ -222,3 +222,44 @@ The app records how many events and circles existed when a backup was exported. 
 
 "Changed" counts everything on the device, including records that arrived from friends, so in a busy circle the reminder will recur every interval even if the user did nothing themselves.
 
+## 43. Format evolution: odd fields may be ignored, even fields must be understood (2026-12-18)
+
+Replaces the original rule that any unknown field makes an event invalid, which would have made every addition a breaking change. Considered and set aside: a per-event schema version, a schema hash, and a signed ledger of schemas. Each can tell an old app that something is newer; none can tell it what to do, because the rules live in code, and a schema ledger would need a privileged signer, which this design has none of.
+
+The rule, borrowed from the Lightning Network (`core/src/schema.ts`):
+
+- The envelope (version, type, author, tool, previous event, time) is frozen. Its version number changes only if the envelope does.
+- A field number or event-type code a version does not know is **ignorable if odd, must-be-understood if even**.
+- Either way the event is verified, stored and passed on. Signing bytes rather than objects (decision 3) is what makes that safe.
+- Ignorable: the event is otherwise read as normal, and the extra fields are kept for display.
+- Must-be-understood: the event is not interpreted. If its author has standing over the tool (owner, anyone it has passed through, anyone it is on offer to), the tool is flagged `needsUpdate` and this version refuses to record handovers or reclaims on it. Without the standing test, any circle member could freeze anyone's tool.
+- Payloads are capped at 4096 bytes, which bounds what ignored fields can make others store.
+
+The app shows unknown data on the tool's page under "From a newer version of ToolLoop", as raw JSON.
+
+So: descriptive additions take odd numbers; anything that affects custody takes even ones. `make` (19) and `model` (21) are the first additions under the rule. Copies of the app from before this change still reject unknown fields outright, so they drop tools that carry a make or model until they update.
+
+## 44. One code per handover; history is not sent (2026-12-18)
+
+Supersedes decision 26. A handover used to carry the tool's whole chain so the receiver could verify it from nothing, which grew by about 415 bytes per past loan without limit. Now it carries only the offer, the tool's creation and current details, and names. Its size no longer depends on history: a test lends and returns a tool twelve times and the message stays within a few bytes.
+
+A receiver who already has the history checks the offer fully, as before. One who does not is told so and accepts on the giver's word (`acceptUnverified`). They can be sure who is offering, which tool, and that it is addressed to them; whether the records agree that the giver holds it is settled at their next sync. Until then the tool shows under "Borrowed by me" as waiting for records and cannot be handed on from that device. If the records disagree, the acceptance shows as not matching, or as a dispute if the giver's device was merely out of date, and the owner settles it.
+
+To guarantee one code whatever the tool's details: handover codes use a larger frame (1200 bytes, QR version 25 at the lowest error correction, which exists for damaged print rather than screens); bundle contents are compressed with DEFLATE (`fflate` 0.8.4) when that helps; and the message sheds parts until it fits, in this order: sync summary, owner's name, latest details, and finally the tool's creation, leaving its name as an unsigned label. A test fills every field to its limit with text that does not compress and still gets one code.
+
+A different barcode symbology was considered and rejected: QR has the highest capacity of the common ones (about 2950 bytes against 1900 for Aztec and 1550 for Data Matrix), and the app's decoder reads only QR.
+
+The denser code decodes in tests and through a simulated camera. It has not been tried between real phones; if it proves unreliable, `HANDOVER_FRAME_BYTES` is the one number to lower.
+
+## 45. What a circle shares, revised (2026-12-18)
+
+Amends decisions 24 and 36. Because handovers no longer carry history, a sub-borrower in a circle the owner is not in must be able to get it by syncing. A circle now covers:
+
+- every tool owned by a member, in full (unchanged);
+- every tool that one member has handed to another, in full, whoever owns it;
+- any other tool event signed by a member, by itself. Alone these name nothing, only IDs.
+
+Borrowing a tool does not carry its details into the borrower's other circles; lending it on within one does. Coverage never shrinks as a device learns more, which reconciliation relies on: an earlier draft where it could shrink made two devices exchange the same event forever, and a property test caught it.
+
+One consequence is accepted: two devices that each hold only fragments may lack, between them, the proof that a fragment belongs to the circle, and so not exchange it. A device with the whole picture always brings any other fully up to date; both properties are tested.
+

@@ -1,6 +1,16 @@
-import { createTool, generateIdentity, type CircleId, type ToolId } from '@toolloop/core';
+import {
+  createTool,
+  decodeMessage,
+  encodeBundle,
+  generateIdentity,
+  joinCircle,
+  signEvent,
+  updateProfile,
+  type CircleId,
+  type ToolId,
+} from '@toolloop/core';
 import { MemoryStore, type Persistence, type Store } from '@toolloop/storage';
-import { frameCount } from '@toolloop/transport';
+import { frameCount, HANDOVER_FRAME_BYTES } from '@toolloop/transport';
 import { describe, expect, it } from 'vitest';
 import { openSession, type Incoming, type Session, type SessionDeps } from '../src/session';
 
@@ -267,8 +277,8 @@ describe('lending between two devices', () => {
 
     // 1. Alice offers. Nothing has moved yet.
     const offerMessage = await alice.offer(drill, bobKey, { due: 9_999_999 });
-    // A first handover, and its confirmation, each fit one QR code.
-    expect(frameCount(offerMessage)).toBe(1);
+    // A handover and its confirmation each fit one QR code.
+    expect(frameCount(offerMessage, HANDOVER_FRAME_BYTES)).toBe(1);
     expect(alice.tool(drill)).toMatchObject({ status: 'home' });
     expect(alice.tool(drill)?.current?.pendingOffers).toHaveLength(1);
 
@@ -276,7 +286,7 @@ describe('lending between two devices', () => {
     const offer = expectKind(await bob.receive(offerMessage), 'offer');
     expect(offer).toMatchObject({ from: { name: 'Alice' }, tool: { name: 'Drill' }, offer: { due: 9_999_999 } });
     const acceptMessage = await bob.accept(drill, offer.offer.id);
-    expect(frameCount(acceptMessage)).toBe(1);
+    expect(frameCount(acceptMessage, HANDOVER_FRAME_BYTES)).toBe(1);
     expect(bob.borrowed().map((t) => t.name)).toEqual(['Drill']);
 
     // 3. Alice scans Bob's confirmation.
@@ -305,7 +315,8 @@ describe('lending between two devices', () => {
     const ladder = alice.tools()[0]!.tool;
     expect(bob.tool(ladder)).toBeNull();
     const offer = expectKind(await bob.receive(await alice.offer(ladder, bob.profile()!.publicKey)), 'offer');
-    expect(offer.tool.name).toBe('Ladder');
+    // A tool's first loan carries its creation, which is its whole history: fully checkable.
+    expect(offer).toMatchObject({ name: 'Ladder', provisional: false, tool: { name: 'Ladder' } });
   });
 
   it('can show an open offer again, and stops once it is no longer open', async () => {
@@ -566,14 +577,25 @@ describe('lending on', () => {
   });
 
   it('carries a sub-loan into a circle the owner is not in, and back out again', async () => {
-    const { alice, bob, carol, elm, drill, key } = await setup();
+    const { alice, bob, carol, elm, club, drill, key } = await setup();
     await lend(alice, bob, drill, { allowReshare: true });
 
-    // Carol has never heard of Alice or the drill; the offer brings what she needs.
+    // Carol has never heard of Alice or the drill. The offer names both, but not the
+    // drill's history, so she accepts on Bob's word.
     const offer = await lend(bob, carol, drill, { due: clock + 500_000 });
-    expect(offer).toMatchObject({ from: { name: 'Bob' }, tool: { name: 'Drill' } });
-    expect(carol.person(offer.tool.owner).name).toBe('Alice');
+    expect(offer).toMatchObject({ from: { name: 'Bob' }, name: 'Drill', provisional: true });
+    expect(carol.person(offer.tool!.owner).name).toBe('Alice');
+    expect(carol.borrowed()).toEqual([]);
+    expect(carol.awaitingRecords()).toMatchObject([{ name: 'Drill', from: { name: 'Bob' } }]);
+    expect(carol.recipients(carol.tool(drill)!)).toEqual([]);
+
+    // Syncing with Bob in their shared circle brings the history, though Alice is not in it.
+    await sync(carol, bob, club);
+    expect(carol.awaitingRecords()).toEqual([]);
     expect(carol.borrowed().map((t) => t.name)).toEqual(['Drill']);
+    expect(carol.mismatched(carol.tool(drill)!)).toBe(false);
+    // Alice's tool does not appear in the club's catalog, and her other tools do not travel at all.
+    expect(carol.catalog()).toEqual([]);
     // She can pass it back to Bob, or on to others she knows, but cannot reach Alice directly.
     expect(carol.recipients(carol.tool(drill)!).map((r) => [r.person.name, r.isReturn])).toEqual([['Bob', true]]);
 
@@ -588,6 +610,11 @@ describe('lending on', () => {
 
     await lend(carol, bob, drill);
     await lend(bob, alice, drill);
+    // Alice had not heard that Carol gave it back to Bob, so she took it on Bob's word...
+    expect(alice.awaitingRecords()).toMatchObject([{ name: 'Drill', from: { name: 'Bob' } }]);
+    // ...and a sync with him fills in the gap.
+    await sync(alice, bob, elm);
+    expect(alice.awaitingRecords()).toEqual([]);
     expect(alice.tool(drill)).toMatchObject({ status: 'home', rejected: [] });
     expect(alice.tool(drill)?.history.map((h) => (h.kind === 'transfer' ? [h.isReturn, h.onward] : h.kind))).toEqual([
       'created',
@@ -703,5 +730,169 @@ describe('backup reminders', () => {
     expect(await store.loadSettings()).toEqual({ liveSync: true, backupReminderDays: 21 });
     await session.setLive(false);
     expect(await store.loadSettings()).toEqual({ liveSync: false, backupReminderDays: 21 });
+  });
+});
+
+describe('one code per handover', () => {
+  /** A circle of three in which Carol has joined but never received any tool history. */
+  async function setup() {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    const carol = await device('Carol');
+    await alice.addTool({ name: 'Drill' });
+    const circle = await pair(alice, bob);
+    const drill = alice.tools()[0]!.tool;
+    const key = (s: Session) => s.profile()!.publicKey;
+    const lend = async (from: Session, to: Session) => {
+      const offer = expectKind(await to.receive(await from.offer(drill, key(to))), 'offer');
+      expectKind(await from.receive(await to.accept(drill, offer.offer.id)), 'transferred');
+    };
+    // Carol joins by invite and tells Alice she exists, but takes nothing in.
+    await carol.join(expectKind(await carol.receive(alice.inviteMessage(circle)), 'invite').invite);
+    await alice.receive(carol.syncMessage(circle));
+    return { alice, bob, carol, circle, drill, key, lend };
+  }
+
+  it('stays one code however long the tool\'s history gets', async () => {
+    const { alice, bob, drill, key, lend } = await setup();
+    const sizes: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const message = await alice.offer(drill, key(bob));
+      sizes.push(message.length);
+      expect(frameCount(message, HANDOVER_FRAME_BYTES)).toBe(1);
+      const offer = expectKind(await bob.receive(message), 'offer');
+      const accept = await bob.accept(drill, offer.offer.id);
+      expect(frameCount(accept, HANDOVER_FRAME_BYTES)).toBe(1);
+      await alice.receive(accept);
+      await lend(bob, alice);
+    }
+    expect(alice.tool(drill)?.history.length).toBe(25);
+    // Size does not grow with history: the twelfth is within a few bytes of the first
+    // (compression makes it wobble), where carrying the history would have added about 10 kB.
+    expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThan(80);
+  });
+
+  it('stays one code with every field at its maximum, in a script that does not compress', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    // Distinct characters, three bytes each, so nothing repeats for compression to exploit.
+    const full = (n: number, seed = 0) =>
+      Array.from({ length: n }, (_, i) => String.fromCodePoint(0x4e00 + ((i * 7919 + seed * 104729) % 20000))).join('');
+    await alice.addTool({ name: full(100), category: full(40, 1), make: full(40, 2), model: full(60, 3), notes: full(500, 4) });
+    const tool = alice.tools()[0]!;
+    await alice.editTool(tool.tool, { name: full(100), make: full(40, 5), model: full(60, 6), notes: full(500, 7), listing: 'listed' });
+    await pair(alice, bob);
+    // Bob knows the tool; a newcomer does not. Either way the handover is one code.
+    const carol = await device('Carol');
+    await carol.join(expectKind(await carol.receive(alice.inviteMessage(alice.circles()[0]!.id)), 'invite').invite);
+    await alice.receive(carol.syncMessage(alice.circles()[0]!.id));
+
+    const message = await alice.offer(tool.tool, carol.profile()!.publicKey);
+    expect(frameCount(message, HANDOVER_FRAME_BYTES)).toBe(1);
+    // There was no room for the tool's details, so Carol gets its name as a label.
+    const offer = expectKind(await carol.receive(message), 'offer');
+    expect(offer).toMatchObject({ name: full(100), tool: null, provisional: true, from: { name: 'Alice' } });
+    const accept = await carol.accept(tool.tool, offer.offer.id);
+    expect(carol.awaitingRecords()).toMatchObject([{ name: full(100), tool: null, from: { name: 'Alice' } }]);
+    expect(expectKind(await alice.receive(accept), 'transferred').holder?.name).toBe('Carol');
+  });
+
+  it('lets someone without the history accept on trust, then confirms it at the next sync', async () => {
+    const { alice, bob, carol, circle, drill, key, lend } = await setup();
+    await lend(alice, bob);
+    await lend(bob, alice);
+
+    const offer = expectKind(await carol.receive(await alice.offer(drill, key(carol), { due: clock + 1_000_000 })), 'offer');
+    expect(offer).toMatchObject({ name: 'Drill', provisional: true, from: { name: 'Alice' } });
+    expect(offer.offer.due).toBeDefined();
+    const accept = await carol.accept(drill, offer.offer.id);
+    expect(carol.awaitingRecords()).toMatchObject([{ name: 'Drill', from: { name: 'Alice' } }]);
+    expect(carol.borrowed()).toEqual([]);
+
+    // Alice has the history, so for her this is an ordinary, fully checked handover.
+    const done = expectKind(await alice.receive(accept), 'transferred');
+    expect(done.holder?.name).toBe('Carol');
+    expect(alice.tool(drill)).toMatchObject({ status: 'onLoan', rejected: [] });
+
+    await sync(carol, alice, circle);
+    expect(carol.awaitingRecords()).toEqual([]);
+    expect(carol.borrowed().map((t) => t.name)).toEqual(['Drill']);
+    expect(carol.mismatched(carol.tool(drill)!)).toBe(false);
+    expect(carol.recipients(carol.tool(drill)!).map((r) => r.person.name)).toEqual(['Alice']);
+  });
+
+  it('shows a handover accepted on trust as not matching, once the records say the giver did not have it', async () => {
+    const { alice, carol, circle, drill, key } = await setup();
+    // Mallory is in the circle and claims to be handing over Alice's drill, which she has never held.
+    const invite = decodeMessage(alice.inviteMessage(circle), () => undefined);
+    if (!invite.ok || invite.message.kind !== 'invite') throw new Error('expected invite');
+    const mallory = generateIdentity();
+    const offer = signEvent(
+      { type: 'transfer.offer', author: mallory.publicKey, tool: drill, prev: drill, ts: 1, to: key(carol), allowReshare: false },
+      mallory.secretKey,
+    );
+    const message = encodeBundle(invite.message.key, {
+      events: [joinCircle(mallory, circle, 1), updateProfile(mallory, undefined, 'Mallory', 1), offer],
+      focus: offer.id,
+      label: 'Drill',
+    });
+
+    const review = expectKind(await carol.receive(message), 'offer');
+    expect(review).toMatchObject({ name: 'Drill', provisional: true, tool: null, from: { name: 'Mallory' } });
+    await carol.accept(drill, review.offer.id);
+    expect(carol.awaitingRecords()).toHaveLength(1);
+
+    await sync(carol, alice, circle);
+    const view = carol.tool(drill)!;
+    expect(view.current?.holder).toBe(key(alice));
+    expect(carol.mismatched(view)).toBe(true);
+    expect(carol.awaitingRecords()).toEqual([]);
+    expect(carol.borrowed()).toEqual([]);
+    // Alice, who was not fooled, is unaffected, and sees nothing mismatched of her own.
+    expect(alice.tool(drill)).toMatchObject({ status: 'home' });
+    expect(alice.mismatched(alice.tool(drill)!)).toBe(false);
+  });
+
+  it('turns a stale device handing out a tool twice into a dispute, not a silent overwrite', async () => {
+    const { alice, bob, carol, circle, drill, key, lend } = await setup();
+    // Alice backs up, lends the drill to Bob, then loses her phone and restores the old backup.
+    const backup = await alice.backup('correct horse battery');
+    await lend(alice, bob);
+    const restoredStore = new MemoryStore();
+    await (await openSession(restoredStore, deps())).restore(backup, 'correct horse battery');
+    const restored = await openSession(restoredStore, deps());
+    expect(restored.tool(drill)).toMatchObject({ status: 'home' });
+
+    // The restored phone, honestly unaware, hands it to Carol, who accepts.
+    const offer = expectKind(await carol.receive(await restored.offer(drill, key(carol))), 'offer');
+    await restored.receive(await carol.accept(drill, offer.offer.id));
+
+    // When the two stories meet, nobody's record wins quietly.
+    await sync(restored, bob, circle);
+    expect(restored.tool(drill)?.status).toBe('forked');
+    expect(bob.tool(drill)?.status).toBe('forked');
+    await restored.reclaim(drill, 'returned');
+    expect(restored.tool(drill)?.status).toBe('home');
+  });
+
+  it('checks fully, as before, when the receiver already has the history', async () => {
+    const { alice, bob, drill, key, lend } = await setup();
+    await lend(alice, bob);
+    await lend(bob, alice);
+    const offer = expectKind(await bob.receive(await alice.offer(drill, key(bob))), 'offer');
+    expect(offer.provisional).toBe(false);
+  });
+});
+
+describe('details', () => {
+  it('keeps make and model, tidied, through an edit and a restart', async () => {
+    const store = new MemoryStore();
+    const session = await device('Adam', store);
+    await session.addTool({ name: 'Drill', make: ' DeWalt ', model: ' DCD771 ' });
+    expect(session.tools()[0]).toMatchObject({ make: 'DeWalt', model: 'DCD771' });
+    await session.editTool(session.tools()[0]!.tool, { name: 'Drill', make: 'DeWalt', model: '', listing: 'listed' });
+    const reopened = await openSession(store, deps());
+    expect(reopened.tools()[0]?.make).toBe('DeWalt');
+    expect(reopened.tools()[0]?.model).toBeUndefined();
   });
 });

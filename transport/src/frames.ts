@@ -18,6 +18,12 @@ const HEADER = 7;
 
 /** 600 bytes is a version-20 QR code at medium error correction: dense, but reliable phone to phone. */
 export const FRAME_BYTES = 600;
+/**
+ * A handover is shown as exactly one code, so it may be denser: 1200 bytes is
+ * a version-25 QR code at the lowest error correction. That level exists for
+ * dirt and damage on printed codes, which a phone screen does not suffer.
+ */
+export const HANDOVER_FRAME_BYTES = 1200;
 export const MAX_FRAMES = 255;
 /** Beyond this, cycling through QR codes takes too long; use a link or file instead. */
 export const COMFORTABLE_FRAMES = 8;

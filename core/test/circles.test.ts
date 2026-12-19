@@ -96,6 +96,32 @@ describe('circleScope', () => {
     expect(ids).not.toContain(daveProfile.id);
   });
 
+  it('covers a tool passed between two members even when its owner is not one', () => {
+    const w = new World();
+    for (const who of [bob, carol]) w.add(joinCircle(who, circle, 1));
+    const aliceProfile = w.add(updateProfile(alice, undefined, 'Alice', 1));
+    const drill = w.tool(alice, 'Drill');
+    const saw = w.tool(alice, 'Saw');
+    w.lend(alice, drill, bob, { allowReshare: true });
+    w.lend(alice, saw, bob);
+    const scope = () => circleScope(w.log, circle).map((e) => e.id);
+    // Bob having borrowed them does not bring them into his circle: only his own
+    // signatures on them travel, which name nothing.
+    expect(scope()).not.toContain(drill);
+    expect(scope()).not.toContain(aliceProfile.id);
+    // Handing one on to Carol, a fellow member, does bring it in, with its owner's name.
+    const offer = w.offer(bob, drill, carol);
+    expect(scope()).toContain(offer.id);
+    expect(scope()).not.toContain(drill);
+    w.accept(carol, drill, offer.id);
+    expect(scope()).toEqual(expect.arrayContaining([drill, offer.id, aliceProfile.id]));
+    expect(scope()).not.toContain(saw);
+    // And it stays in after she hands it back.
+    w.lend(carol, drill, bob);
+    expect(scope()).toContain(drill);
+    expect(new Set(scope()).size).toBe(scope().length);
+  });
+
   it('is empty for an unknown circle', () => {
     expect(circleScope(new World().log, circle)).toEqual([]);
   });

@@ -18,7 +18,13 @@ import type { BranchState, RejectReason, ToolView } from './reducer';
 import { validateOffer } from './rules';
 import { signEvent } from './sign';
 
-export type AuthoringErrorCode = RejectReason | 'tool-forked' | 'offer-not-pending' | 'offer-not-for-you';
+export type AuthoringErrorCode =
+  | RejectReason
+  | 'tool-forked'
+  | 'offer-not-pending'
+  | 'offer-not-for-you'
+  /** The tool carries something from a newer version that must be understood first. */
+  | 'needs-update';
 
 /** Thrown instead of signing an event that this device already knows would be rejected or cause a fork. */
 export class AuthoringError extends Error {
@@ -30,6 +36,8 @@ export class AuthoringError extends Error {
 export interface ToolDetails {
   name: string;
   category?: string;
+  make?: string;
+  model?: string;
   notes?: string;
   photo?: string;
 }
@@ -125,6 +133,27 @@ export function acceptTransfer(identity: Identity, view: ToolView, offer: EventI
   return signEvent(event, identity.secretKey);
 }
 
+/**
+ * Countersigns an offer this device cannot check against the tool's history,
+ * because it has not received that history yet. Used for in-person handovers,
+ * where the message is kept to one code by leaving the history out.
+ *
+ * What is certain: who made the offer, which tool it names, and that it is
+ * addressed to this user. What is taken on trust until the next sync: that
+ * the records agree the giver holds the tool. If they do not, every device,
+ * including this one, will later show the acceptance as not matching.
+ */
+export function acceptUnverified(identity: Identity, offer: SignedEvent<TransferOffer>): SignedEvent<TransferAccept> {
+  if (offer.event.to !== identity.publicKey) throw new AuthoringError('offer-not-for-you');
+  const event: TransferAccept = {
+    type: 'transfer.accept',
+    author: identity.publicKey,
+    tool: offer.event.tool,
+    prev: offer.id,
+  };
+  return signEvent(event, identity.secretKey);
+}
+
 /** Owner-only. Names every current head, so it also resolves a fork. */
 export function reclaimTool(
   identity: Identity,
@@ -133,6 +162,7 @@ export function reclaimTool(
   now: number,
 ): SignedEvent<OwnerReclaim> {
   if (identity.publicKey !== view.owner) throw new AuthoringError('reclaim-not-owner');
+  if (view.needsUpdate) throw new AuthoringError('needs-update');
   const event: OwnerReclaim = {
     type: 'owner.reclaim',
     author: identity.publicKey,
@@ -146,6 +176,7 @@ export function reclaimTool(
 }
 
 function unforked(view: ToolView): BranchState {
+  if (view.needsUpdate) throw new AuthoringError('needs-update');
   if (!view.current) throw new AuthoringError('tool-forked');
   return view.current;
 }

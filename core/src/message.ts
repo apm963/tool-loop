@@ -1,4 +1,5 @@
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { deflateSync, Inflate } from 'fflate';
 import { CIRCLE_KEY_LENGTH, circleIdOf } from './circles';
 import { decodeCanonical, encodeCanonical } from './codec';
 import { seal, unseal } from './envelope';
@@ -13,10 +14,17 @@ import { encodeSigned, openEvent, signBytes, verifyBytes } from './sign';
  *
  * - invite: a circle's name and key, in the clear. Whoever sees it can join.
  * - bundle: signed events for a circle, encrypted with that circle's key.
+ *   Its contents are compressed first when that makes them smaller: names and
+ *   notes shrink, keys and signatures do not.
  */
 const VERSION = 1;
 const KIND_INVITE = 1;
 const KIND_BUNDLE = 2;
+const KIND_BUNDLE_COMPRESSED = 3;
+
+/** Upper bound on what a compressed bundle may expand to, so a tiny message cannot exhaust memory. */
+const MAX_INFLATED_BYTES = 8 * 1024 * 1024;
+const MAX_LABEL = 100;
 
 const BUNDLE_CONTEXT = utf8ToBytes('toolloop/v1/bundle');
 const REQUEST_DOMAIN = utf8ToBytes('toolloop/v1/request');
@@ -47,6 +55,12 @@ export interface Bundle {
   request?: BorrowRequest;
   /** The sender's `summarize` of this circle, so the receiver can work out what the sender lacks. */
   summary?: Uint8Array;
+  /**
+   * A name for the thing in `focus`, for when the events that would name it
+   * had to be left out to keep the message small. It is the sender's say-so,
+   * not signed by the tool's owner.
+   */
+  label?: string;
 }
 
 export type DecodeFailure = 'malformed' | 'unsupported-version' | 'unknown-circle' | 'cannot-decrypt';
@@ -61,7 +75,7 @@ export function encodeInvite(invite: { name: string; key: Uint8Array; events: Si
 
 export function encodeBundle(
   key: Uint8Array,
-  bundle: { events: SignedEvent[]; focus?: EventId; request?: Uint8Array; summary?: Uint8Array },
+  bundle: { events: SignedEvent[]; focus?: EventId; request?: Uint8Array; summary?: Uint8Array; label?: string },
 ): Uint8Array {
   const circle = hexToBytes(circleIdOf(key));
   const inner = encodeCanonical([
@@ -69,8 +83,11 @@ export function encodeBundle(
     bundle.focus ? hexToBytes(bundle.focus) : null,
     bundle.request ?? null,
     bundle.summary ?? null,
+    bundle.label ? bundle.label.slice(0, MAX_LABEL) : null,
   ]);
-  return encodeCanonical([VERSION, KIND_BUNDLE, circle, seal(key, inner, concatBytes(BUNDLE_CONTEXT, circle))]);
+  const packed = deflateSync(inner, { level: 9 });
+  const [kind, plain] = packed.length < inner.length ? [KIND_BUNDLE_COMPRESSED, packed] : [KIND_BUNDLE, inner];
+  return encodeCanonical([VERSION, kind, circle, seal(key, plain, concatBytes(BUNDLE_CONTEXT, circle))]);
 }
 
 /** Parses untrusted message bytes. Never throws. `keyOf` supplies the key for circles this device is in. */
@@ -96,15 +113,17 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
     return { ok: true, message: { kind: 'invite', circle: circleIdOf(key), name, key, ...opened.kept }, dropped: opened.dropped };
   }
 
-  if (outer[1] === KIND_BUNDLE) {
+  if (outer[1] === KIND_BUNDLE || outer[1] === KIND_BUNDLE_COMPRESSED) {
     const [, , circleBytes, sealed] = outer as unknown[];
     if (outer.length !== 4 || !(circleBytes instanceof Uint8Array) || circleBytes.length !== 16) return malformed;
     if (!(sealed instanceof Uint8Array)) return malformed;
     const circle = bytesToHex(circleBytes) as CircleId;
     const key = keyOf(circle);
     if (!key) return { ok: false, reason: 'unknown-circle' };
-    const plain = unseal(key, sealed, concatBytes(BUNDLE_CONTEXT, circleBytes));
-    if (!plain) return { ok: false, reason: 'cannot-decrypt' };
+    const unsealed = unseal(key, sealed, concatBytes(BUNDLE_CONTEXT, circleBytes));
+    if (!unsealed) return { ok: false, reason: 'cannot-decrypt' };
+    const plain = outer[1] === KIND_BUNDLE_COMPRESSED ? inflate(unsealed) : unsealed;
+    if (!plain) return malformed;
 
     let inner: unknown;
     try {
@@ -112,9 +131,10 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
     } catch {
       return malformed;
     }
-    if (!Array.isArray(inner) || inner.length !== 4) return malformed;
-    const [wires, focus, requestWire, summary] = inner as unknown[];
+    if (!Array.isArray(inner) || inner.length !== 5) return malformed;
+    const [wires, focus, requestWire, summary, label] = inner as unknown[];
     if (summary !== null && !(summary instanceof Uint8Array)) return malformed;
+    if (label !== null && (typeof label !== 'string' || label.length === 0 || label.length > MAX_LABEL)) return malformed;
     const opened = openAll(wires);
     if (!opened) return malformed;
     if (focus !== null && !(focus instanceof Uint8Array && focus.length === 32)) return malformed;
@@ -133,11 +153,29 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
         ...(focus ? { focus: bytesToHex(focus) as EventId } : {}),
         ...(request ? { request } : {}),
         ...(summary ? { summary } : {}),
+        ...(label ? { label } : {}),
       },
       dropped: opened.dropped,
     };
   }
   return malformed;
+}
+
+/** Decompresses, giving up (null) on bad data or on output larger than any real bundle. */
+function inflate(packed: Uint8Array): Uint8Array | null {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    const stream = new Inflate((chunk) => {
+      total += chunk.length;
+      if (total > MAX_INFLATED_BYTES) throw new Error('too large');
+      chunks.push(chunk);
+    });
+    stream.push(packed, true);
+  } catch {
+    return null;
+  }
+  return concatBytes(...chunks);
 }
 
 function openAll(wires: unknown): { kept: { events: SignedEvent[] }; dropped: number } | null {

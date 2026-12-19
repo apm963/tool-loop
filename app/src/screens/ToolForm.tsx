@@ -5,6 +5,8 @@ import { createSignal, For, Show } from 'solid-js';
 const MAX_NAME = 100;
 const MAX_CATEGORY = 40;
 const MAX_NOTES = 500;
+const MAX_MAKE = 40;
+const MAX_MODEL = 60;
 
 export function ToolForm(props: {
   /** Categories to suggest. Anything else may still be typed. */
@@ -17,6 +19,8 @@ export function ToolForm(props: {
 }) {
   const [name, setName] = createSignal(props.initial?.name ?? '');
   const [category, setCategory] = createSignal(props.initial?.category ?? '');
+  const [make, setMake] = createSignal(props.initial?.make ?? '');
+  const [model, setModel] = createSignal(props.initial?.model ?? '');
   const [notes, setNotes] = createSignal(props.initial?.notes ?? '');
   const [listing, setListing] = createSignal<Listing>(props.initial?.listing ?? 'listed');
   const [error, setError] = createSignal('');
@@ -32,6 +36,8 @@ export function ToolForm(props: {
       await props.onSubmit({
         name: name(),
         category: category(),
+        make: make(),
+        model: model(),
         notes: notes(),
         listing: listing(),
         ...(photo ? { photo } : {}),
@@ -62,6 +68,16 @@ export function ToolForm(props: {
           <For each={props.categories}>{(label) => <option value={label} />}</For>
         </datalist>
       </label>
+      <div class="pair">
+        <label>
+          Make <span class="optional">optional</span>
+          <input name="make" value={make()} onInput={(e) => setMake(e.currentTarget.value)} maxLength={MAX_MAKE} />
+        </label>
+        <label>
+          Model <span class="optional">optional</span>
+          <input name="model" value={model()} onInput={(e) => setModel(e.currentTarget.value)} maxLength={MAX_MODEL} />
+        </label>
+      </div>
       <label>
         Notes <span class="optional">optional</span>
         <textarea

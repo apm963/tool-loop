@@ -96,19 +96,36 @@ describe('missingFor', () => {
 });
 
 describe('reconciliation', () => {
-  it('converges from any pair of partial views', () => {
+  const subset = fc.array(fc.boolean(), { minLength: 40, maxLength: 40 });
+
+  it('brings a device with any part of the log fully up to date from one that has it all', () => {
     const all = world().log.events();
     fc.assert(
-      fc.property(fc.array(fc.boolean(), { minLength: all.length, maxLength: all.length }), fc.array(fc.boolean(), { minLength: all.length, maxLength: all.length }), (keepA, keepB) => {
+      fc.property(subset, fc.boolean(), (keep, fullStarts) => {
+        const full = logOf(all);
+        const partial = logOf(all.filter((_, i) => keep[i]));
+        const messages = fullStarts ? reconcile(full, partial) : reconcile(partial, full);
+        expect(messages).toBeLessThanOrEqual(4);
+        expect(ids(partial)).toEqual(ids(full));
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it('always ends with two devices agreeing, whatever fragments each began with', () => {
+    // Two devices that each hold only scraps may lack, between them, the proof
+    // that some scrap belongs to the circle (see circleScope). So the promise
+    // here is agreement and termination, not that every scrap gets shared.
+    const all = world().log.events();
+    fc.assert(
+      fc.property(subset, subset, (keepA, keepB) => {
         const a = logOf(all.filter((_, i) => keepA[i]));
         const b = logOf(all.filter((_, i) => keepB[i]));
-        const union = logOf([...a.events(), ...b.events()]);
-        const messages = reconcile(a, b);
-        // Arbitrary halves of a log are far messier than real devices; see the fixed cases below for typical counts.
-        expect(messages).toBeLessThanOrEqual(8);
-        expect(ids(a)).toEqual(ids(union));
-        expect(ids(b)).toEqual(ids(union));
+        const union = new Set(ids(logOf([...a.events(), ...b.events()])));
+        expect(reconcile(a, b)).toBeLessThanOrEqual(8);
+        expect(ids(a)).toEqual(ids(b));
         expect(inSync(a, circle, summarize(b, circle))).toBe(true);
+        for (const id of ids(a)) expect(union.has(id)).toBe(true);
       }),
       { numRuns: 300 },
     );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acceptTransfer, AuthoringError, createTool, offerTransfer, reclaimTool, updateTool } from '../src/author';
+import { acceptTransfer, acceptUnverified, AuthoringError, createTool, offerTransfer, reclaimTool, updateTool } from '../src/author';
 import { alice, bob, carol, World } from './helpers';
 
 const code = (fn: () => unknown): string | undefined => {
@@ -108,5 +108,35 @@ describe('updateTool', () => {
     const w = new World();
     const tool = w.tool(alice);
     expect(code(() => updateTool(bob, w.view(tool), { name: 'x' }, 1))).toBe('update-not-owner');
+  });
+});
+
+describe('acceptUnverified', () => {
+  it('signs the same acceptance a verified one would, so the giver cannot tell the difference', () => {
+    const w = new World();
+    const tool = w.tool(alice);
+    const offer = w.offer(alice, tool, bob);
+    const unverified = acceptUnverified(bob, offer);
+    expect(unverified.id).toBe(acceptTransfer(bob, w.view(tool), offer.id).id);
+    w.add(unverified);
+    expect(w.view(tool).current?.holder).toBe(bob.publicKey);
+  });
+
+  it('refuses an offer addressed to someone else', () => {
+    const w = new World();
+    const offer = w.offer(alice, w.tool(alice), bob);
+    expect(code(() => acceptUnverified(carol, offer))).toBe('offer-not-for-you');
+  });
+
+  it('is shown as not matching once the history arrives and disagrees', () => {
+    const source = new World();
+    const tool = source.tool(alice);
+    source.lend(alice, tool, carol);
+    // Alice no longer holds it, but offers it to Bob anyway.
+    const offer = source.offer(alice, tool, bob);
+    const accept = source.add(acceptUnverified(bob, offer));
+    const view = source.view(tool);
+    expect(view.current?.holder).toBe(carol.publicKey);
+    expect(view.rejected.map((r) => r.id).sort()).toEqual([offer.id, accept.id].sort());
   });
 });

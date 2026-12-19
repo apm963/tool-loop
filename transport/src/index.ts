@@ -9,7 +9,15 @@
  * - Live: `joinTrystero`, a `JoinLive`, for members who are online at the same time
  */
 export { base45Decode, base45Encode } from './base45';
-export { COMFORTABLE_FRAMES, FRAME_BYTES, FrameAssembler, frameCount, toFrames, type FrameProgress } from './frames';
+export {
+  COMFORTABLE_FRAMES,
+  FRAME_BYTES,
+  HANDOVER_FRAME_BYTES,
+  FrameAssembler,
+  frameCount,
+  toFrames,
+  type FrameProgress,
+} from './frames';
 export { fitsInLink, fromLink, MAX_LINK_LENGTH, toLink } from './link';
 export { joinTrystero, type JoinLive, type LiveHandlers, type LiveRoom } from './live';
 export { qrImage, type QrImage } from './qr';

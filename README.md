@@ -13,9 +13,9 @@ Keep track of who has borrowed whose tools, among friends. No accounts, no serve
 
 ## What it does
 
-- **Inventory.** List the tools you own, with notes, and mark any as "not lending right now" or retired.
+- **Inventory.** List the tools you own, with category, make, model and notes, and mark any as "not lending right now" or retired.
 - **Circles.** A circle is a group of friends who can see each other's tools and who has what.
-- **Lending and returning.** The giver shows a QR code, the receiver scans and accepts, and the giver scans the confirmation. Both sides sign, so nobody can claim you borrowed something you did not. It also works remotely, by link or file.
+- **Lending and returning.** The giver shows one QR code, the receiver scans and accepts, and the giver scans the confirmation. Both sides sign, so nobody can claim you borrowed something you did not. It also works remotely, by link or file.
 - **Lending on.** An owner can allow a borrower to lend a tool further, and still see where it ended up.
 - **Due dates, history and activity.** Overdue loans are flagged. Every tool has a history of where it has been.
 - **Borrow requests.** Ask an owner for a tool from the catalog; it opens on their side as a ready-to-send loan.
@@ -31,6 +31,7 @@ There is no backend. The site is a set of static files; after the first load, th
 - **A loan needs two signatures:** the giver's offer and the receiver's acceptance.
 - **If two devices record conflicting things** (say, the same tool handed to two people), both versions are kept and shown to the owner as a dispute. Nothing is resolved silently.
 - **A circle shares a secret key.** Everything members exchange is encrypted with it, whether it travels by QR code, link, file or live connection.
+- **Older and newer copies of the app can coexist.** Anything a newer version records is kept and passed on by older ones, which either ignore it safely or say plainly that they need updating.
 - **Devices sync by comparing notes.** Whenever two devices exchange anything, they can work out what the other is missing and send just that.
 
 No blockchain, tokens or wallets are involved: only signatures and hashes.

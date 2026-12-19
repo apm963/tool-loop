@@ -1,4 +1,12 @@
-import { COMFORTABLE_FRAMES, FILE_EXTENSION, FILE_TYPE, fitsInLink, toFrames, toLink } from '@toolloop/transport';
+import {
+  COMFORTABLE_FRAMES,
+  FILE_EXTENSION,
+  FILE_TYPE,
+  fitsInLink,
+  HANDOVER_FRAME_BYTES,
+  toFrames,
+  toLink,
+} from '@toolloop/transport';
 import { createMemo, createSignal, Show } from 'solid-js';
 import { saveFile } from './files';
 import { Qr } from './Qr';
@@ -9,12 +17,18 @@ const appUrl = () => location.origin + location.pathname;
  * Offers one message every way it can travel: as QR code(s) for someone in
  * the room, or as a link or file for someone who is not.
  */
-export function Share(props: { message: Uint8Array; hint: string; fileName: string }) {
+export function Share(props: {
+  message: Uint8Array;
+  hint: string;
+  fileName: string;
+  /** Handover messages are built to fit one denser code; everything else may cycle through several. */
+  handover?: boolean;
+}) {
   const [note, setNote] = createSignal('');
 
   const frames = createMemo(() => {
     try {
-      return toFrames(props.message);
+      return props.handover ? toFrames(props.message, HANDOVER_FRAME_BYTES) : toFrames(props.message);
     } catch {
       return [];
     }
@@ -44,7 +58,7 @@ export function Share(props: { message: Uint8Array; hint: string; fileName: stri
     <div class="share">
       <p>{props.hint}</p>
       <Show when={frames().length > 0} fallback={<p class="muted">This is too much data for QR codes. Send it as a file.</p>}>
-        <Qr frames={frames()} />
+        <Qr frames={frames()} correction={props.handover ? 'low' : 'medium'} />
         <Show when={frames().length > COMFORTABLE_FRAMES}>
           <p class="muted">That is a lot of codes to scan. A {linkable() ? 'link' : 'file'} will be quicker.</p>
         </Show>

@@ -47,7 +47,11 @@ export function admit(
       else accepted.push(event);
       continue;
     }
-    if (!isToolEvent(event)) continue;
+    if (!isToolEvent(event)) {
+      // A kind of event this version does not know, about no tool. Keep it to pass on.
+      accepted.push(event);
+      continue;
+    }
     const tool = toolOf(event);
     if (sizeOf(tool) >= limits.eventsPerTool) {
       refused++;

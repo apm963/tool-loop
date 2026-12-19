@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import decodeQR from 'qr/decode.js';
 import { describe, expect, it } from 'vitest';
 import { base45Decode, base45Encode } from '../src/base45';
-import { FRAME_BYTES, FrameAssembler, frameCount, toFrames } from '../src/frames';
+import { FRAME_BYTES, FrameAssembler, frameCount, HANDOVER_FRAME_BYTES, toFrames } from '../src/frames';
 import { base64UrlDecode, fitsInLink, fromLink, MAX_LINK_LENGTH, toLink } from '../src/link';
 import { qrImage } from '../src/qr';
 
@@ -98,8 +98,8 @@ describe('frames', () => {
 
 describe('qr', () => {
   /** Paints the code as RGBA pixels, as a camera would see a clean screen. */
-  function rasterise(code: string, scale = 4) {
-    const { size, path } = qrImage(code);
+  function rasterise(code: string, scale = 4, correction: 'low' | 'medium' = 'medium') {
+    const { size, path } = qrImage(code, correction);
     const side = size * scale;
     const data = new Uint8ClampedArray(side * side * 4).fill(255);
     for (const [, x, y, w] of path.matchAll(/M(\d+) (\d+)h(\d+)/g)) {
@@ -115,6 +115,15 @@ describe('qr', () => {
     expect(decodeQR(rasterise(frame!))).toBe(frame);
     // Version 21 or smaller: (21 * 4 + 17) modules plus an 8-module quiet zone.
     expect(qrImage(frame!).size).toBeLessThanOrEqual(21 * 4 + 17 + 8);
+  });
+
+  it('fits a full handover frame in one version-25 code at low correction, and it decodes', () => {
+    const frames = toFrames(bytes(HANDOVER_FRAME_BYTES - 7), HANDOVER_FRAME_BYTES);
+    expect(frames).toHaveLength(1);
+    expect(qrImage(frames[0]!, 'low').size).toBeLessThanOrEqual(25 * 4 + 17 + 8);
+    expect(decodeQR(rasterise(frames[0]!, 4, 'low'))).toBe(frames[0]);
+    // The same data needs a bigger code at medium correction.
+    expect(qrImage(frames[0]!, 'medium').size).toBeGreaterThan(qrImage(frames[0]!, 'low').size);
   });
 
   it('keeps a handshake-sized frame small', () => {

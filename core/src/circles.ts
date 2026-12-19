@@ -1,7 +1,17 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import type { CircleId, EventId, SignedEvent, ToolEvent } from './events';
+import {
+  isToolEvent,
+  toolOf,
+  type CircleId,
+  type EventId,
+  type PublicKey,
+  type SignedEvent,
+  type ToolId,
+  type ToolScoped,
+} from './events';
 import type { EventLog } from './log';
+import type { ToolView } from './reducer';
 
 export const CIRCLE_KEY_LENGTH = 32;
 
@@ -33,19 +43,33 @@ export function liveRoomOf(key: Uint8Array): { roomId: string; password: string 
  * Everything a member of a circle is entitled to: who has joined, their
  * names, and every event of every tool owned by a member.
  *
- * A tool is shared by ownership, not by who holds it: a tool sub-lent into a
- * circle its owner is not in does not become visible to that circle.
+ * Two additions, both needed for sub-loans:
  *
- * Names travel with the tools: if a member's tool has been lent on to someone
- * outside the circle, that person's name is included so the owner can see who
- * has it.
+ * - A tool that one member has handed to another is covered in full, even if
+ *   its owner is not a member. The receiver needs its history to check the
+ *   handover and to hand it back.
+ * - Any other event a member has signed about a tool is passed on by itself.
+ *   Alone it reveals little (IDs, not names), but someone else in the circle
+ *   may hold the pieces that make sense of it.
+ *
+ * Merely borrowing something does not carry its details into the borrower's
+ * other circles.
+ *
+ * Names travel with the tools: anyone who appears in a covered tool's events
+ * has their name included, so people can see who has what.
+ *
+ * Whether an event is covered never changes from yes to no as a device learns
+ * more. Reconciliation depends on that: otherwise two devices could disagree
+ * forever about whether an event they both hold belongs to the circle.
  */
 export function circleScope(log: EventLog, circle: CircleId): SignedEvent[] {
   const members = new Set(log.members(circle));
   const events: SignedEvent[] = [...log.joinEvents(circle)];
   const named = new Set(members);
+  const covered = new Set<ToolId>();
   for (const view of log.views()) {
-    if (!members.has(view.owner)) continue;
+    if (!members.has(view.owner) && !passedBetween(view, members)) continue;
+    covered.add(view.tool);
     const toolEvents = log.eventsOf(view.tool);
     events.push(...toolEvents);
     for (const e of toolEvents) named.add(e.event.author);
@@ -54,7 +78,33 @@ export function circleScope(log: EventLog, circle: CircleId): SignedEvent[] {
     const profile = log.profile(person);
     if (profile) events.push(profile);
   }
+  for (const event of log.events()) {
+    if (!members.has(event.event.author)) continue;
+    if (isToolEvent(event) ? !covered.has(toolOf(event)) : event.event.type === 'unknown') events.push(event);
+  }
   return events;
+}
+
+/** True if the tool has been handed from one of these people to another. */
+function passedBetween(view: ToolView, people: ReadonlySet<PublicKey>): boolean {
+  return view.history.some((entry) => entry.kind === 'transfer' && people.has(entry.from) && people.has(entry.to));
+}
+
+/**
+ * The events that describe a tool as it is now: its creation, and the update
+ * currently in force if there is one. Empty if the tool is not known.
+ */
+export function detailEvents(log: EventLog, tool: ToolId): SignedEvent<ToolScoped>[] {
+  let created: SignedEvent<ToolScoped> | undefined;
+  let latest: SignedEvent<ToolScoped> | undefined;
+  for (const e of log.eventsOf(tool)) {
+    if (e.event.type === 'tool.created') created = e;
+    if (e.event.type !== 'tool.updated') continue;
+    // Details are last-writer-wins on (rev, id), as in the reducer.
+    const best = latest?.event.type === 'tool.updated' ? latest.event.rev : 0;
+    if (e.event.rev > best || (e.event.rev === best && latest !== undefined && e.id > latest.id)) latest = e;
+  }
+  return created ? [created, ...(latest ? [latest] : [])] : [];
 }
 
 /**
@@ -62,28 +112,22 @@ export function circleScope(log: EventLog, circle: CircleId): SignedEvent[] {
  * themselves: the tool's creation and details, and everything the event
  * builds on, back to the start.
  */
-export function chainDependencies(log: EventLog, id: EventId): SignedEvent<ToolEvent>[] {
+export function chainDependencies(log: EventLog, id: EventId): SignedEvent<ToolScoped>[] {
   const start = log.get(id);
-  if (!start || start.event.type === 'profile.updated' || start.event.type === 'circle.joined') return [];
-  const tool = start.event.type === 'tool.created' ? start.id : start.event.tool;
+  if (!start || !isToolEvent(start)) return [];
+  const tool = toolOf(start);
   const all = new Map(log.eventsOf(tool).map((e) => [e.id, e]));
 
-  const needed = new Map<EventId, SignedEvent<ToolEvent>>();
+  const needed = new Map<EventId, SignedEvent<ToolScoped>>();
   const queue: EventId[] = [id, tool];
   for (let i = 0; i < queue.length; i++) {
     const event = all.get(queue[i]!);
     if (!event || needed.has(event.id)) continue;
     needed.set(event.id, event);
-    if (event.event.type === 'owner.reclaim') queue.push(...event.event.prev);
-    else if (event.event.type === 'transfer.offer' || event.event.type === 'transfer.accept') queue.push(event.event.prev);
+    const e = event.event;
+    if (e.type === 'owner.reclaim' || e.type === 'unknown') queue.push(...(e.prev ?? []));
+    else if (e.type === 'transfer.offer' || e.type === 'transfer.accept') queue.push(e.prev);
   }
-  // Details are last-writer-wins, so only the newest update matters.
-  let latest: SignedEvent<ToolEvent> | undefined;
-  for (const e of all.values()) {
-    if (e.event.type !== 'tool.updated') continue;
-    const best = latest?.event.type === 'tool.updated' ? latest.event.rev : 0;
-    if (e.event.rev > best || (e.event.rev === best && latest && e.id > latest.id)) latest = e;
-  }
-  if (latest) needed.set(latest.id, latest);
+  for (const e of detailEvents(log, tool)) needed.set(e.id, e);
   return [...needed.values()];
 }

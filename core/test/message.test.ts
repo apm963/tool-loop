@@ -3,7 +3,9 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { joinCircle, updateProfile } from '../src/author';
 import { circleIdOf, newCircleKey } from '../src/circles';
-import { encodeCanonical } from '../src/codec';
+import { deflateSync } from 'fflate';
+import { createTool } from '../src/author';
+import { decodeCanonical, encodeCanonical } from '../src/codec';
 import { seal } from '../src/envelope';
 import type { CircleId, SignedEvent } from '../src/events';
 import { decodeMessage, encodeBundle, encodeInvite, openRequest, signRequest } from '../src/message';
@@ -81,12 +83,46 @@ describe('bundle', () => {
     // Build the sealed payload by hand, as a malicious member holding the key could.
     const circleBytes = hexToBytes(circle);
     const context = concatBytes(utf8ToBytes('toolloop/v1/bundle'), circleBytes);
-    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null, null]);
+    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null, null, null]);
     const bytes = encodeCanonical([1, 2, circleBytes, seal(key, inner, context)]);
     const decoded = decodeMessage(bytes, keyOf);
     if (!decoded.ok) throw new Error(decoded.reason);
     expect(ids(decoded.message.events)).toEqual([events[1]!.id]);
     expect(decoded.dropped).toBe(2);
+  });
+
+  it('carries a label, and compresses text without changing anything', () => {
+    const w = new World();
+    const notes = 'Two batteries and the charger are in the case. Please return it with both charged. '.repeat(5);
+    const tool = w.add(createTool(alice, { name: 'Cordless drill', notes }, { now: 1 }));
+    const offer = w.offer(alice, tool.id, bob);
+    const bytes = encodeBundle(key, { events: [tool, offer], focus: offer.id, label: 'Cordless drill' });
+    // Smaller than the events alone, despite the encryption overhead on top.
+    expect(bytes.length).toBeLessThan(encodeSigned(tool).length + encodeSigned(offer).length);
+    const decoded = decodeMessage(bytes, keyOf);
+    if (!decoded.ok || decoded.message.kind !== 'bundle') throw new Error('expected a bundle');
+    expect(ids(decoded.message.events)).toEqual([tool.id, offer.id]);
+    expect(decoded.message.events[0]!.payload).toEqual(tool.payload);
+    expect(decoded.message.label).toBe('Cordless drill');
+  });
+
+  it('leaves a bundle uncompressed when compressing would not help', () => {
+    const kindOf = (bytes: Uint8Array) => (decodeCanonical(bytes) as unknown[])[1];
+    const tiny = encodeBundle(key, { events: [] });
+    expect(kindOf(tiny)).toBe(2);
+    expect(decodeMessage(tiny, keyOf).ok).toBe(true);
+    const wordy = createTool(alice, { name: 'Drill', notes: 'again and again and '.repeat(20) }, { now: 1 });
+    expect(kindOf(encodeBundle(key, { events: [wordy] }))).toBe(3);
+  });
+
+  it('refuses a compressed bundle that is corrupt or expands without limit', () => {
+    const circleBytes = hexToBytes(circle);
+    const context = concatBytes(utf8ToBytes('toolloop/v1/bundle'), circleBytes);
+    const wrap = (plain: Uint8Array) => encodeCanonical([1, 3, circleBytes, seal(key, plain, context)]);
+    expect(decodeMessage(wrap(new Uint8Array([1, 2, 3, 4])), keyOf)).toEqual({ ok: false, reason: 'malformed' });
+    const bomb = deflateSync(new Uint8Array(9 * 1024 * 1024));
+    expect(bomb.length).toBeLessThan(20_000);
+    expect(decodeMessage(wrap(bomb), keyOf)).toEqual({ ok: false, reason: 'malformed' });
   });
 
   it('rejects other versions and kinds', () => {

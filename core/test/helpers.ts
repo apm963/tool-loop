@@ -3,7 +3,11 @@ import type { EventId, OwnerReclaim, SignedEvent, ToolId, TransferAccept, Transf
 import { identityFromSecret, type Identity } from '../src/identity';
 import { EventLog } from '../src/log';
 import type { ToolView } from '../src/reducer';
-import { signEvent } from '../src/sign';
+import { ed25519 } from '@noble/curves/ed25519.js';
+import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { decodeCanonical, encodeCanonical } from '../src/codec';
+import { encodePayload } from '../src/schema';
+import { encodeSigned, openEvent, signEvent } from '../src/sign';
 
 const fixed = (byte: number): Identity => identityFromSecret(new Uint8Array(32).fill(byte));
 
@@ -95,6 +99,28 @@ export class World {
     return this.add(signEvent(event, who.secretKey));
   }
 }
+
+/**
+ * Signs arbitrary fields as an event, the way a later version of the app
+ * might. Given an existing event, starts from its fields.
+ */
+export function fromTheFuture(
+  author: Identity,
+  change: (fields: Map<number, unknown>) => void,
+  base?: SignedEvent,
+): SignedEvent {
+  const fields = base
+    ? (decodeCanonical(encodePayload(base.event)) as Map<number, unknown>)
+    : new Map<number, unknown>([[0, 1], [2, hexToBytes(author.publicKey)]]);
+  change(fields);
+  const payload = encodeCanonical(fields);
+  const sig = ed25519.sign(concatBytes(utf8ToBytes('toolloop/v1/event'), payload), author.secretKey);
+  const opened = openEvent(encodeCanonical([payload, sig]));
+  if (!opened.ok) throw new Error(`could not build future event: ${opened.reason}`);
+  return opened.event;
+}
+
+export { encodeSigned };
 
 export function reasonFor(view: ToolView, id: EventId): string | undefined {
   return view.rejected.find((r) => r.id === id)?.reason;

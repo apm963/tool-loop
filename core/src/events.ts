@@ -7,14 +7,24 @@ export type ToolId = EventId;
 /** Lowercase hex of a circle's 16-byte ID, which is derived from its key. */
 export type CircleId = string & { readonly __brand: 'CircleId' };
 
+/**
+ * Fields this version of the app does not know, which the author marked as
+ * safe to ignore. They change nothing here, but are kept so they can be shown.
+ * Keys are the wire field numbers; byte strings appear as hex.
+ */
+export type ExtraFields = Record<string, unknown>;
+
 export interface ToolCreated {
   type: 'tool.created';
   author: PublicKey;
+  extra?: ExtraFields;
   ts: number;
   /** 16 random bytes (hex) so two tools with identical details get distinct IDs. */
   nonce: string;
   name: string;
   category?: string;
+  make?: string;
+  model?: string;
   notes?: string;
   /** SHA-256 (hex) of the thumbnail blob, which is stored and synced outside the log. */
   photo?: string;
@@ -34,12 +44,15 @@ export type Listing = 'listed' | 'paused' | 'retired';
 export interface ToolUpdated {
   type: 'tool.updated';
   author: PublicKey;
+  extra?: ExtraFields;
   tool: ToolId;
   ts: number;
   /** Starts at 1 and goes up by one per update. */
   rev: number;
   name: string;
   category?: string;
+  make?: string;
+  model?: string;
   notes?: string;
   photo?: string;
   listing: Listing;
@@ -48,6 +61,7 @@ export interface ToolUpdated {
 export interface TransferOffer {
   type: 'transfer.offer';
   author: PublicKey;
+  extra?: ExtraFields;
   tool: ToolId;
   /** The committed event (tool.created, transfer.accept or owner.reclaim) this offer is made from. */
   prev: EventId;
@@ -62,6 +76,7 @@ export interface TransferOffer {
 export interface TransferAccept {
   type: 'transfer.accept';
   author: PublicKey;
+  extra?: ExtraFields;
   tool: ToolId;
   /** The offer being accepted. */
   prev: EventId;
@@ -70,6 +85,7 @@ export interface TransferAccept {
 export interface OwnerReclaim {
   type: 'owner.reclaim';
   author: PublicKey;
+  extra?: ExtraFields;
   tool: ToolId;
   /** Every head this reclaim supersedes. Naming all heads of a fork resolves it. */
   prev: EventId[];
@@ -85,6 +101,7 @@ export type ToolEvent = ToolCreated | ToolUpdated | ChainEvent;
 export interface ProfileUpdated {
   type: 'profile.updated';
   author: PublicKey;
+  extra?: ExtraFields;
   ts: number;
   rev: number;
   name: string;
@@ -98,12 +115,39 @@ export interface ProfileUpdated {
 export interface CircleJoined {
   type: 'circle.joined';
   author: PublicKey;
+  extra?: ExtraFields;
   circle: CircleId;
   ts: number;
 }
 
 export type SocialEvent = ProfileUpdated | CircleJoined;
-export type LogEvent = ToolEvent | SocialEvent;
+
+/**
+ * An event from a newer version of the app that this version cannot interpret:
+ * either a kind of event it has never heard of, or a familiar kind carrying a
+ * field it must understand and does not.
+ *
+ * It is still signed and verified, so it is kept and passed on like any other.
+ * `critical` says what the author intended for old versions: false means
+ * "ignore this and carry on", true means "do not act on this tool until you
+ * have been updated".
+ */
+export interface UnknownEvent {
+  type: 'unknown';
+  author: PublicKey;
+  /** The wire code of the event's kind. */
+  code: number;
+  critical: boolean;
+  tool?: ToolId;
+  prev?: EventId[];
+  ts?: number;
+  /** Everything else in the event, for display. */
+  fields: ExtraFields;
+}
+
+/** An event that belongs to one tool, whether or not this version understands it. */
+export type ToolScoped = ToolEvent | (UnknownEvent & { tool: ToolId });
+export type LogEvent = ToolEvent | SocialEvent | UnknownEvent;
 
 export interface SignedEvent<E extends LogEvent = LogEvent> {
   id: EventId;
@@ -113,10 +157,12 @@ export interface SignedEvent<E extends LogEvent = LogEvent> {
   event: E;
 }
 
-export function isToolEvent(signed: SignedEvent): signed is SignedEvent<ToolEvent> {
-  return signed.event.type !== 'profile.updated' && signed.event.type !== 'circle.joined';
+export function isToolEvent(signed: SignedEvent): signed is SignedEvent<ToolScoped> {
+  const { event } = signed;
+  if (event.type === 'unknown') return event.tool !== undefined;
+  return event.type !== 'profile.updated' && event.type !== 'circle.joined';
 }
 
-export function toolOf(signed: SignedEvent<ToolEvent>): ToolId {
+export function toolOf(signed: SignedEvent<ToolScoped>): ToolId {
   return signed.event.type === 'tool.created' ? signed.id : signed.event.tool;
 }

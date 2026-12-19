@@ -1,12 +1,32 @@
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { decodeCanonical, encodeCanonical } from './codec';
-import type { CircleId, EventId, LogEvent, PublicKey } from './events';
+import type { CircleId, EventId, ExtraFields, LogEvent, PublicKey, ToolId, UnknownEvent } from './events';
 
 export class SchemaError extends Error {}
 
+/**
+ * Version of the envelope: the six fields every event shares (keys 0 to 5).
+ * It changes only if those change, which should be never. Everything else
+ * evolves under the odd/even rule below without a version bump.
+ */
 export const FORMAT_VERSION = 1;
 
-/** Wire keys. Integers keep payloads small. Never renumber: that changes every event ID. */
+/**
+ * Wire keys. Integers keep payloads small. Never renumber: that changes every event ID.
+ *
+ * Compatibility rule for anything added after key 18, borrowed from the
+ * Lightning Network ("it's OK to be odd"):
+ *
+ * - an ODD key or event-type code is safe to ignore. A version that does not
+ *   know it keeps the event, passes it on, and carries on.
+ * - an EVEN key or event-type code must be understood. A version that does
+ *   not know it keeps and passes on the event but must not act on that tool,
+ *   because guessing would make devices disagree about who holds it.
+ *
+ * So: descriptive additions get odd numbers; anything that affects custody
+ * gets an even one. Keys 0 to 18 and type codes 1 to 7 predate the rule and
+ * are simply "known".
+ */
 const K = {
   v: 0,
   type: 1,
@@ -27,7 +47,13 @@ const K = {
   rev: 16,
   listing: 17,
   circle: 18,
+  make: 19,
+  model: 21,
 } as const;
+
+const KNOWN_KEYS: ReadonlySet<number> = new Set(Object.values(K));
+/** The envelope: present in the same place in every event, known or not. */
+const ENVELOPE_KEYS: ReadonlySet<number> = new Set([K.v, K.type, K.author, K.tool, K.prev, K.ts]);
 
 const TYPE_CODES = {
   'tool.created': 1,
@@ -44,10 +70,20 @@ const OUTCOME_CODES = { returned: 1, lost: 2 } as const;
 const MAX_NAME = 100;
 const MAX_CATEGORY = 40;
 const MAX_NOTES = 500;
+const MAX_MAKE = 40;
+const MAX_MODEL = 60;
 export const MAX_DISPLAY_NAME = 40;
+
+/**
+ * Largest payload accepted. Comfortably above any event this version can
+ * produce, and the bound on how much anyone can make others store by adding
+ * fields old versions will keep but not read.
+ */
+export const MAX_PAYLOAD_BYTES = 4096;
 
 /** Encodes and validates. Throws SchemaError rather than produce bytes `decodePayload` would refuse. */
 export function encodePayload(event: LogEvent): Uint8Array {
+  if (event.type === 'unknown') throw new SchemaError('cannot write an event this version does not understand');
   const f = new Map<number, unknown>([
     [K.v, FORMAT_VERSION],
     [K.type, TYPE_CODES[event.type]],
@@ -64,6 +100,8 @@ export function encodePayload(event: LogEvent): Uint8Array {
       optional(K.category, event.category);
       optional(K.notes, event.notes);
       optional(K.photo, event.photo === undefined ? undefined : bytes(event.photo));
+      optional(K.make, event.make);
+      optional(K.model, event.model);
       break;
     case 'transfer.offer':
       f.set(K.tool, bytes(event.tool));
@@ -93,6 +131,8 @@ export function encodePayload(event: LogEvent): Uint8Array {
       optional(K.category, event.category);
       optional(K.notes, event.notes);
       optional(K.photo, event.photo === undefined ? undefined : bytes(event.photo));
+      optional(K.make, event.make);
+      optional(K.model, event.model);
       f.set(K.listing, LISTING_CODES[event.listing]);
       break;
     case 'profile.updated':
@@ -111,6 +151,7 @@ export function encodePayload(event: LogEvent): Uint8Array {
 }
 
 export function decodePayload(payload: Uint8Array): LogEvent {
+  if (payload.length > MAX_PAYLOAD_BYTES) throw new SchemaError('payload too large');
   let raw: unknown;
   try {
     raw = decodeCanonical(payload);
@@ -118,27 +159,50 @@ export function decodePayload(payload: Uint8Array): LogEvent {
     throw new SchemaError('payload is not canonical CBOR', { cause });
   }
   if (!(raw instanceof Map)) throw new SchemaError('payload is not a map');
-  const r = new Fields(raw);
+  for (const key of raw.keys()) {
+    if (typeof key !== 'number' || !Number.isSafeInteger(key) || key < 0) {
+      throw new SchemaError(`field key ${String(key)} is not a non-negative integer`);
+    }
+  }
+  const r = new Fields(raw as Map<number, unknown>);
 
   if (r.uint(K.v) !== FORMAT_VERSION) throw new SchemaError('unsupported version');
-  const type = r.uint(K.type);
+  const code = r.uint(K.type);
   const author = r.hex(K.author, 32) as PublicKey;
-  let event: LogEvent;
-  switch (type) {
+  const known = decodeKnown(code, author, r);
+
+  // A field this version defines, sitting in a kind of event that should not have it, is simply wrong.
+  const leftover = r.unread();
+  for (const key of leftover) {
+    if (known && KNOWN_KEYS.has(key)) throw new SchemaError(`unexpected field ${key}`);
+  }
+  const mustUnderstand = leftover.some((key) => !KNOWN_KEYS.has(key) && key % 2 === 0);
+
+  if (known && !mustUnderstand) {
+    if (leftover.length > 0) known.extra = displayable(raw as Map<number, unknown>, leftover);
+    return known;
+  }
+  return unknownEvent(raw as Map<number, unknown>, code, author, known ? true : code % 2 === 0);
+}
+
+/** Decodes the kinds of event this version knows. Returns undefined for any other type code. */
+function decodeKnown(code: number, author: PublicKey, r: Fields): Exclude<LogEvent, UnknownEvent> | undefined {
+  switch (code) {
     case TYPE_CODES['tool.created']:
-      event = {
+      return {
         type: 'tool.created',
         author,
         ts: r.uint(K.ts),
         nonce: r.hex(K.nonce, 16),
         name: r.text(K.name, MAX_NAME),
         ...r.opt('category', K.category, () => r.text(K.category, MAX_CATEGORY)),
+        ...r.opt('make', K.make, () => r.text(K.make, MAX_MAKE)),
+        ...r.opt('model', K.model, () => r.text(K.model, MAX_MODEL)),
         ...r.opt('notes', K.notes, () => r.text(K.notes, MAX_NOTES)),
         ...r.opt('photo', K.photo, () => r.hex(K.photo, 32)),
       };
-      break;
     case TYPE_CODES['transfer.offer']:
-      event = {
+      return {
         type: 'transfer.offer',
         author,
         tool: r.hex(K.tool, 32) as EventId,
@@ -148,17 +212,15 @@ export function decodePayload(payload: Uint8Array): LogEvent {
         ...r.opt('due', K.due, () => r.uint(K.due)),
         allowReshare: r.flag(K.allowReshare),
       };
-      break;
     case TYPE_CODES['transfer.accept']:
-      event = {
+      return {
         type: 'transfer.accept',
         author,
         tool: r.hex(K.tool, 32) as EventId,
         prev: r.hex(K.prev, 32) as EventId,
       };
-      break;
     case TYPE_CODES['owner.reclaim']:
-      event = {
+      return {
         type: 'owner.reclaim',
         author,
         tool: r.hex(K.tool, 32) as EventId,
@@ -167,9 +229,8 @@ export function decodePayload(payload: Uint8Array): LogEvent {
         outcome: r.code(K.outcome, OUTCOME_CODES),
         ...r.opt('note', K.note, () => r.text(K.note, MAX_NOTES)),
       };
-      break;
     case TYPE_CODES['tool.updated']:
-      event = {
+      return {
         type: 'tool.updated',
         author,
         tool: r.hex(K.tool, 32) as EventId,
@@ -177,38 +238,70 @@ export function decodePayload(payload: Uint8Array): LogEvent {
         rev: r.uint(K.rev) || r.fail(K.rev, 'expected a revision of 1 or more'),
         name: r.text(K.name, MAX_NAME),
         ...r.opt('category', K.category, () => r.text(K.category, MAX_CATEGORY)),
+        ...r.opt('make', K.make, () => r.text(K.make, MAX_MAKE)),
+        ...r.opt('model', K.model, () => r.text(K.model, MAX_MODEL)),
         ...r.opt('notes', K.notes, () => r.text(K.notes, MAX_NOTES)),
         ...r.opt('photo', K.photo, () => r.hex(K.photo, 32)),
         listing: r.code(K.listing, LISTING_CODES),
       };
-      break;
     case TYPE_CODES['profile.updated']:
-      event = {
+      return {
         type: 'profile.updated',
         author,
         ts: r.uint(K.ts),
         rev: r.uint(K.rev) || r.fail(K.rev, 'expected a revision of 1 or more'),
         name: r.text(K.name, MAX_DISPLAY_NAME),
       };
-      break;
     case TYPE_CODES['circle.joined']:
-      event = { type: 'circle.joined', author, circle: r.hex(K.circle, 16) as CircleId, ts: r.uint(K.ts) };
-      break;
+      return { type: 'circle.joined', author, circle: r.hex(K.circle, 16) as CircleId, ts: r.uint(K.ts) };
     default:
-      throw new SchemaError(`unknown event type ${type}`);
+      return undefined;
   }
-  r.done();
-  return event;
 }
 
-/** Typed access to a decoded map that also tracks which keys were read, so leftovers can be rejected. */
+/**
+ * Reads only the envelope of an event this version cannot interpret, so it can
+ * still be filed under its tool and placed in its chain.
+ */
+function unknownEvent(raw: Map<number, unknown>, code: number, author: PublicKey, critical: boolean): UnknownEvent {
+  const r = new Fields(raw);
+  const prev = raw.get(K.prev);
+  return {
+    type: 'unknown',
+    author,
+    code,
+    critical,
+    ...r.opt('tool', K.tool, () => r.hex(K.tool, 32) as ToolId),
+    ...r.opt('prev', K.prev, () => (Array.isArray(prev) ? r.idList(K.prev) : [r.hex(K.prev, 32) as EventId])),
+    ...r.opt('ts', K.ts, () => r.uint(K.ts)),
+    fields: displayable(raw, [...raw.keys()].filter((key) => !ENVELOPE_KEYS.has(key))),
+  };
+}
+
+/** The given fields as plain JSON-style values, for showing to a person. */
+function displayable(raw: Map<number, unknown>, keys: number[]): ExtraFields {
+  const plain = (value: unknown): unknown => {
+    if (value instanceof Uint8Array) return bytesToHex(value);
+    if (Array.isArray(value)) return value.map(plain);
+    if (value instanceof Map) return Object.fromEntries([...value].map(([k, v]) => [String(k), plain(v)]));
+    return value;
+  };
+  return Object.fromEntries(keys.sort((a, b) => a - b).map((key) => [String(key), plain(raw.get(key))]));
+}
+
+/** Typed access to a decoded map that also tracks which keys were read, so the rest can be examined. */
 class Fields {
-  private readonly seen = new Set<unknown>();
-  constructor(private readonly map: Map<unknown, unknown>) {}
+  private readonly seen = new Set<number>();
+  constructor(private readonly map: Map<number, unknown>) {}
 
   raw(key: number): unknown {
     this.seen.add(key);
     return this.map.get(key);
+  }
+
+  /** Keys present in the event that nothing has read. */
+  unread(): number[] {
+    return [...this.map.keys()].filter((key) => !this.seen.has(key));
   }
 
   fail(key: number, message: string): never {
@@ -254,12 +347,6 @@ class Fields {
 
   opt<N extends string, T>(name: N, key: number, read: () => T): { [P in N]?: T } {
     return (this.map.has(key) ? { [name]: read() } : {}) as { [P in N]?: T };
-  }
-
-  done(): void {
-    for (const key of this.map.keys()) {
-      if (!this.seen.has(key)) throw new SchemaError(`unexpected field ${String(key)}`);
-    }
   }
 
   private bytesToHex(key: number, v: unknown, length: number): string {

@@ -10,9 +10,12 @@ export interface QrImage {
 /**
  * Lays out a QR code for one frame. Returned as path data rather than markup
  * so the app can render it as real SVG elements under a strict CSP.
+ *
+ * `correction` trades capacity for tolerance of damage: 'low' fits about a
+ * third more into the same size of code.
  */
-export function qrImage(text: string): QrImage {
-  const rows = encodeQR(text, 'raw', { ecc: 'medium', border: 4 });
+export function qrImage(text: string, correction: 'low' | 'medium' = 'medium'): QrImage {
+  const rows = encodeQR(text, 'raw', { ecc: correction, border: 4 });
   let path = '';
   rows.forEach((row, y) => {
     // Merge horizontal runs so the path stays short.

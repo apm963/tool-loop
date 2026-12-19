@@ -11,7 +11,9 @@ export function IncomingView(props: {
   onDone(): void;
   onLend(tool: ToolId, to: PublicKey): void;
 }) {
-  const [reply, setReply] = createSignal<{ message: Uint8Array; hint: string; fileName: string } | null>(null);
+  const [reply, setReply] = createSignal<{ message: Uint8Array; hint: string; fileName: string; handover?: boolean } | null>(
+    null,
+  );
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
 
@@ -95,8 +97,8 @@ export function IncomingView(props: {
               {(incoming) => (
                 <>
                   <h1>{incoming().from.name} is handing you</h1>
-                  <p class="big">{incoming().tool.name}</p>
-                  <Show when={incoming().tool.owner !== incoming().from.publicKey && incoming().tool.owner}>
+                  <p class="big">{incoming().name}</p>
+                  <Show when={incoming().tool && incoming().tool!.owner !== incoming().from.publicKey && incoming().tool!.owner}>
                     {(owner) => (
                       <p>
                         It belongs to {props.session.person(owner()).isMe ? 'you' : props.session.person(owner()).name}.
@@ -104,14 +106,23 @@ export function IncomingView(props: {
                     )}
                   </Show>
                   <Show when={incoming().offer.due}>{(due) => <p>Due back by {formatDate(due())}.</p>}</Show>
-                  <Show when={incoming().tool.owner !== props.session.profile()?.publicKey}>
+                  <Show when={incoming().tool?.owner !== props.session.profile()?.publicKey}>
                     <p>
-                      {incoming().offer.allowReshare || incoming().tool.current?.allowReshare
+                      {incoming().offer.allowReshare || incoming().tool?.current?.allowReshare
                         ? 'You may lend it on to others.'
                         : 'You may not lend it on to others.'}
                     </p>
                   </Show>
-                  <p>Accepting records that you now have it.</p>
+                  <Show when={incoming().provisional} fallback={<p>Accepting records that you now have it.</p>}>
+                    <div class="notice">
+                      <strong>Accepting on {incoming().from.name}'s word.</strong>
+                      <p>
+                        Your app has not yet received this tool's history, so it cannot confirm that the records show{' '}
+                        {incoming().from.name} as having it. That is checked the next time you sync. Until then it
+                        appears under “Borrowed by me” as waiting for records.
+                      </p>
+                    </div>
+                  </Show>
                   <div class="actions">
                     <button type="button" onClick={() => props.onDone()}>
                       Not now
@@ -122,9 +133,10 @@ export function IncomingView(props: {
                       disabled={busy()}
                       onClick={() =>
                         run(async () => {
-                          const message = await props.session.accept(incoming().tool.tool, incoming().offer.id);
+                          const message = await props.session.accept(incoming().toolId, incoming().offer.id);
                           setReply({
                             message,
+                            handover: true,
                             hint: `Accepted. Show this to ${incoming().from.name} to finish, so their app knows too. If you both have live sync on, it will reach them without it.`,
                             fileName: 'toolloop-accepted',
                           });
@@ -246,7 +258,12 @@ export function IncomingView(props: {
     >
       {(r) => (
         <>
-          <Share message={r().message} hint={r().hint} fileName={r().fileName} />
+          <Share
+            message={r().message}
+            hint={r().hint}
+            fileName={r().fileName}
+            {...(r().handover ? { handover: true } : {})}
+          />
           <div class="actions"><Done /></div>
         </>
       )}

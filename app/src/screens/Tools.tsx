@@ -1,6 +1,6 @@
 import type { ToolId, ToolView } from '@toolloop/core';
 import { createSignal, For, Show } from 'solid-js';
-import type { Session, WaitingOffer } from '../session';
+import type { OfferReview, Session } from '../session';
 import { formatDate, whereabouts } from '../ui/format';
 import { ToolForm } from './ToolForm';
 
@@ -42,7 +42,7 @@ export function ToolCard(props: { session: Session; tool: ToolView; onOpen(): vo
   );
 }
 
-export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onReview(offer: WaitingOffer): void }) {
+export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onReview(offer: OfferReview): void }) {
   const [adding, setAdding] = createSignal(false);
 
   return (
@@ -94,7 +94,7 @@ export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onR
                 <li>
                   <button type="button" class="tool" onClick={() => props.onReview(waiting)}>
                     <span class="tool-main">
-                      <strong>{waiting.tool.name}</strong>
+                      <strong>{waiting.name}</strong>
                       <span class="category">{waiting.from.name} wants to hand this to you. Tap to review.</span>
                     </span>
                   </button>
@@ -121,10 +121,30 @@ export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onR
         </ul>
       </Show>
 
-      <Show when={props.session.borrowed().length > 0}>
+      <Show when={props.session.borrowed().length + props.session.awaitingRecords().length > 0}>
         <section>
           <h2>Borrowed by me</h2>
           <ul class="tools">
+            <For each={props.session.awaitingRecords()}>
+              {(item) => (
+                <li>
+                  <button
+                    type="button"
+                    class="tool"
+                    disabled={!item.tool}
+                    onClick={() => item.tool && props.onOpen(item.toolId)}
+                  >
+                    <span class="tool-main">
+                      <strong>{item.name}</strong>
+                      <span class="category">From {item.from.name}</span>
+                      <span class="badges">
+                        <span class="badge">Waiting for records: sync with {item.from.name}</span>
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              )}
+            </For>
             <For each={props.session.borrowed()}>
               {(tool) => (
                 <ToolCard

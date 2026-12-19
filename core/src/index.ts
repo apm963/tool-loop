@@ -11,5 +11,5 @@ export * from './reducer';
 export * from './sync';
 export type { Custody, LoanLink, OfferRejection } from './rules';
 export { validateOffer } from './rules';
-export { FORMAT_VERSION, MAX_DISPLAY_NAME, SchemaError } from './schema';
+export { FORMAT_VERSION, MAX_DISPLAY_NAME, MAX_PAYLOAD_BYTES, SchemaError } from './schema';
 export { encodeSigned, eventId, openEvent, signEvent, type OpenFailure, type OpenResult } from './sign';

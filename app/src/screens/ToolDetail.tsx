@@ -156,6 +156,7 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
                   message={share().message}
                   hint={`Ask ${share().to} to scan this. Nothing is recorded until they accept and you scan their confirmation.`}
                   fileName="toolloop-handover"
+                  handover
                 />
                 <div class="actions">
                   <button type="button" class="primary" onClick={() => setMode({ name: 'view' })}>
@@ -173,6 +174,9 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
             <h1>{view().name}</h1>
             <Show when={view().category}>
               {(category) => <p class="category">{props.session.categoryLabel(category())}</p>}
+            </Show>
+            <Show when={view().make || view().model}>
+              <p class="category">{[view().make, view().model].filter(Boolean).join(' ')}</p>
             </Show>
             <Show when={view().notes}>
               <p class="notes">{view().notes}</p>
@@ -205,6 +209,38 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
                   </p>
                 </>
               )}
+            </Show>
+
+            <Show when={view().needsUpdate}>
+              <div class="notice">
+                <strong>Update ToolLoop to see this tool properly.</strong>
+                <p>
+                  Someone has recorded something about this tool with a newer version of the app, which this version
+                  cannot interpret. What you see here may be out of date, and you cannot hand it over or reclaim it
+                  from this device until the app is updated. Closing and reopening the app usually updates it.
+                </p>
+              </div>
+            </Show>
+            <Show when={props.session.awaitingRecords().find((a) => a.toolId === props.tool)}>
+              {(awaiting) => (
+                <div class="notice">
+                  <strong>You accepted this from {awaiting().from.name}.</strong>
+                  <p>
+                    Your app has not received this tool's history yet, so it cannot show it as with you or let you
+                    hand it on. Sync with {awaiting().from.name}, or anyone else in the circle, to bring it up to date.
+                  </p>
+                </div>
+              )}
+            </Show>
+            <Show when={props.session.mismatched(view())}>
+              <div class="notice">
+                <strong>A handover to you did not match this tool's records.</strong>
+                <p>
+                  You accepted it from someone the records say did not have it at the time. If you do have the tool,
+                  ask {mine() ? 'whoever gave it to you' : props.session.person(view().owner).name} to sort out the
+                  record: the owner can mark where it really is.
+                </p>
+              </div>
             </Show>
 
             <Show when={view().status === 'forked'}>
@@ -286,6 +322,36 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
                 </button>
               </Show>
             </div>
+
+            <Show when={view().extra || view().unrecognised.length > 0}>
+              <details class="more">
+                <summary>From a newer version of ToolLoop</summary>
+                <p class="muted">
+                  This version of the app does not know how to present the following, so it is shown as recorded.
+                  Updating the app should make sense of it.
+                </p>
+                <Show when={view().extra}>
+                  {(extra) => (
+                    <>
+                      <h3>Extra details</h3>
+                      <pre>{JSON.stringify(extra(), null, 2)}</pre>
+                    </>
+                  )}
+                </Show>
+                <For each={view().unrecognised}>
+                  {(item) => (
+                    <>
+                      <h3>
+                        {item.critical ? 'Must be understood' : 'Can be ignored'}, from{' '}
+                        {props.session.person(item.author).name}
+                        {item.ts === undefined ? '' : `, ${formatDate(item.ts)}`}
+                      </h3>
+                      <pre>{JSON.stringify(item.fields, null, 2)}</pre>
+                    </>
+                  )}
+                </For>
+              </details>
+            </Show>
 
             <section>
               <h2>History</h2>
