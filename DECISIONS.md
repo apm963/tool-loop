@@ -287,3 +287,12 @@ Three consequences:
 
 Verified in desktop Chrome with HEIC files made by macOS, including one at 12 megapixels. Not yet tried with a photo taken on an iPhone, which may carry rotation and other features those test files lack.
 
+## 48. A sync exchange must end even when two devices cannot agree (2026-12-18)
+
+Adam hit a loop: two phones each showing "Nearly synced" and a code for the other to scan, indefinitely. I could not reproduce it between two copies of the current version, in several realistic setups, so the cause is not confirmed. Two changes came out of looking:
+
+- **A real asymmetry, fixed.** On arrival, a name or join was refused if the device already held one of the same or higher revision. The log, though, breaks ties by event ID. So two devices holding different, equally-ranked names for the same person would each refuse the other's and never agree. Arrival now uses exactly the log's rule.
+- **A guard, whatever the cause.** A device now answers the same state of affairs (their summary and its own both unchanged) at most twice, then stops and says so: there is nothing more to scan, and updating both apps is the likely remedy. Twice, not once, because a reply can go unscanned or be lost. The count resets as soon as the device learns or records anything new. This also stops two live-synced devices from chattering at the rate limit forever.
+
+The most likely cause of the original loop is two different versions of the app, since what a circle covers changed in decision 45 and a stale copy would count records differently. That is a guess.
+

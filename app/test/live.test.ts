@@ -207,7 +207,7 @@ describe('live sync', () => {
     });
   });
 
-  it('ignores rubbish from a peer and limits how often it will reply to one', async () => {
+  it('ignores rubbish from a peer and soon stops answering one that never catches up', async () => {
     const hub = new Hub();
     const alice = await device('Alice', hub);
     const circle = await alice.createCircle('Elm');
@@ -231,9 +231,10 @@ describe('live sync', () => {
     const stale = bob.syncMessage(circle); // Bob is behind, so each of these invites a reply
     for (let i = 0; i < 100; i++) room.send(stale);
     await new Promise((r) => setTimeout(r, 600));
-    // At most 30 replies in a minute, plus Alice's greeting and one announcement of what she learned.
-    expect(replies.length).toBeLessThanOrEqual(32);
-    expect(replies.length).toBeGreaterThan(5);
+    // Alice greets, announces what she learned, and answers the same stale summary only
+    // twice before concluding that answering is not helping. The per-minute cap is the backstop.
+    expect(replies.length).toBeGreaterThan(1);
+    expect(replies.length).toBeLessThanOrEqual(5);
     expect(alice.tools().map((t) => t.name)).toEqual(['Drill']);
   });
 

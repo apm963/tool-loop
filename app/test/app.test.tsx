@@ -1,6 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import { encodeCanonical, identityFromSecret, openEvent } from '@toolloop/core';
+import { decodeMessage, encodeBundle, encodeCanonical, identityFromSecret, openEvent } from '@toolloop/core';
 import { MemoryStore } from '@toolloop/storage';
 import { toLink } from '@toolloop/transport';
 import { render } from 'solid-js/web';
@@ -619,6 +619,26 @@ describe('circles and lending', () => {
     submit();
     await seen('History');
     expect(document.querySelector('img.photo')).toBeNull();
+  });
+
+  it('tells people to stop, rather than keep scanning, when two apps cannot agree', async () => {
+    const { session: me } = await mount();
+    await onboard('Adam');
+    const circle = await me.createCircle('Elm Street');
+    const invite = decodeMessage(me.inviteMessage(circle), () => undefined);
+    if (!invite.ok || invite.message.kind !== 'invite') throw new Error('expected invite');
+    const stubborn = encodeBundle(invite.message.key, { events: [], summary: new Uint8Array(8).fill(7) });
+
+    await pasteLink(stubborn);
+    await seen('Nearly synced');
+    button('Done').click();
+    await pasteLink(stubborn);
+    await seen('Nearly synced');
+    button('Done').click();
+    await pasteLink(stubborn);
+    await seen('Done syncing with “Elm Street”');
+    expect(text()).toContain('nothing more to scan');
+    expect(document.querySelector('.qr')).toBeNull();
   });
 
   it('explains a code it cannot use', async () => {

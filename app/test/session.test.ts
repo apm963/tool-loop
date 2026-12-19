@@ -1000,3 +1000,58 @@ describe('photos', () => {
     expect(session.tools()[0]?.photo).toBeUndefined();
   });
 });
+
+describe('sync always comes to an end', () => {
+  const keyOf = (session: Session, circle: CircleId) => {
+    const invite = decodeMessage(session.inviteMessage(circle), () => undefined);
+    if (!invite.ok || invite.message.kind !== 'invite') throw new Error('expected invite');
+    return invite.message.key;
+  };
+
+  it('settles on one name when two devices hold different first profiles for the same person', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    const circle = await pair(alice, bob);
+    const key = keyOf(alice, circle);
+    // Quinn, a member, has ended up with two competing first profiles: one reached Alice, the other Bob.
+    const quinn = generateIdentity();
+    const join = joinCircle(quinn, circle, 1);
+    await alice.receive(encodeBundle(key, { events: [join, updateProfile(quinn, undefined, 'Quinn', 1)] }));
+    await bob.receive(encodeBundle(key, { events: [join, updateProfile(quinn, undefined, 'Quinn R', 2)] }));
+    expect(alice.person(quinn.publicKey).name).not.toBe(bob.person(quinn.publicKey).name);
+
+    expect(await sync(alice, bob, circle)).toBeLessThanOrEqual(3);
+    expect(alice.person(quinn.publicKey).name).toBe(bob.person(quinn.publicKey).name);
+    expect(await sync(bob, alice, circle)).toBe(1);
+  });
+
+  it('stops answering a device it cannot converge with, instead of going round forever', async () => {
+    const alice = await device('Alice');
+    await alice.addTool({ name: 'Drill' });
+    const circle = await alice.createCircle('Elm');
+    // A peer whose idea of what the circle holds never changes, whatever it is sent.
+    const stubborn = encodeBundle(keyOf(alice, circle), { events: [], summary: new Uint8Array(8).fill(7) });
+
+    const first = expectKind(await alice.receive(stubborn), 'synced');
+    const second = expectKind(await alice.receive(stubborn), 'synced');
+    expect(first).toMatchObject({ stalled: false });
+    expect(first.reply && second.reply).toBeTruthy();
+    const third = expectKind(await alice.receive(stubborn), 'synced');
+    expect(third).toMatchObject({ reply: null, stalled: true });
+
+    // Once Alice has something new to say, she tries again.
+    await alice.addTool({ name: 'Saw' });
+    expect(expectKind(await alice.receive(stubborn), 'synced')).toMatchObject({ stalled: false });
+  });
+
+  it('does not count an ordinary, successful sync as stalled', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    await alice.addTool({ name: 'Drill' });
+    const circle = await pair(alice, bob);
+    for (let i = 0; i < 5; i++) {
+      const result = expectKind(await bob.receive(alice.syncMessage(circle)), 'synced');
+      expect(result).toMatchObject({ reply: null, stalled: false });
+    }
+  });
+});

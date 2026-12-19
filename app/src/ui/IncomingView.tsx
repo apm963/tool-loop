@@ -212,7 +212,10 @@ export function IncomingView(props: {
             <Match when={props.incoming.kind === 'synced' && props.incoming}>
               {(incoming) => (
                 <>
-                  <h1>{incoming().reply ? 'Nearly synced' : 'In sync'} with “{incoming().circle.name}”</h1>
+                  <h1>
+                    {incoming().reply ? 'Nearly synced' : incoming().stalled ? 'Done syncing' : 'In sync'} with “
+                    {incoming().circle.name}”
+                  </h1>
                   <p>
                     {incoming().added === 0
                       ? 'Nothing new for you this time.'
@@ -229,7 +232,13 @@ export function IncomingView(props: {
                     when={incoming().reply}
                     fallback={
                       <>
-                        <p>You both have the same records now.</p>
+                        <Show when={incoming().stalled} fallback={<p>You both have the same records now.</p>}>
+                          <p>
+                            You have each sent the other everything you can, and there is nothing more to scan. Your
+                            two apps still count a few records differently, which usually means one of you is on an
+                            older version: close and reopen ToolLoop on both devices to update, then sync once more.
+                          </p>
+                        </Show>
                         <div class="actions">
                           <Done />
                         </div>

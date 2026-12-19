@@ -34,17 +34,22 @@ export function admit(
       accepted.push(event);
       continue;
     }
-    // Superseded names and repeat joins change nothing, so there is no reason to keep them.
+    // Names and joins that would not replace the one already held change nothing, so
+    // there is no reason to keep them. These tests must match the log's own rules for
+    // which one wins exactly. If this refused an event the log would have preferred,
+    // two devices could each keep their own and never agree.
     const e = event.event;
     if (e.type === 'profile.updated') {
       const current = log.profile(e.author);
-      if (current && current.event.rev >= e.rev) refused++;
-      else accepted.push(event);
+      const wins = !current || e.rev > current.event.rev || (e.rev === current.event.rev && event.id > current.id);
+      if (wins) accepted.push(event);
+      else refused++;
       continue;
     }
     if (e.type === 'circle.joined') {
-      if (log.members(e.circle).includes(e.author)) refused++;
-      else accepted.push(event);
+      const current = log.joinEvents(e.circle).find((j) => j.event.author === e.author);
+      if (!current || event.id < current.id) accepted.push(event);
+      else refused++;
       continue;
     }
     if (!isToolEvent(event)) {

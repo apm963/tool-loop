@@ -58,6 +58,8 @@ import { categoryKey, categoryLabels, tidyCategory } from './categories';
 import { startLive, type LiveSync } from './live';
 import { createSignal, type Accessor } from 'solid-js';
 
+const bytesToHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
 export interface Person {
   publicKey: PublicKey;
   /** Their published display name, or a short form of their fingerprint if we have not received one. */
@@ -116,6 +118,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** Most photos asked for in one message, and most photo data sent in one reply. */
 const MAX_PHOTO_WANTS = 50;
 const MAX_PHOTO_REPLY_BYTES = 2 * 1024 * 1024;
+/**
+ * How many times to answer the very same state of affairs (their summary and
+ * ours both unchanged) before concluding that answering is not helping. More
+ * than once, because a reply can simply get lost or go unscanned.
+ */
+const MAX_IDENTICAL_REPLIES = 2;
 export const MAX_REMINDER_DAYS = 365;
 
 /** What a scanned code, opened link or imported file turned out to be. */
@@ -126,7 +134,19 @@ export type Incoming =
   | { kind: 'transferred'; tool: ToolView; holder: Person | null; reply: Uint8Array | null }
   | { kind: 'request'; tool: ToolView | null; from: Person; request: BorrowRequest }
   /** `refused` counts records turned away for exceeding storage limits. */
-  | { kind: 'synced'; circle: CircleView; added: number; refused: number; photos: number; reply: Uint8Array | null }
+  | {
+      kind: 'synced';
+      circle: CircleView;
+      added: number;
+      refused: number;
+      photos: number;
+      reply: Uint8Array | null;
+      /**
+       * True when the two devices still differ but have already sent each other
+       * everything they can, so going round again would achieve nothing.
+       */
+      stalled: boolean;
+    }
   | { kind: 'error'; message: string };
 
 export interface SessionDeps {
@@ -741,7 +761,21 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
 
     // If they said what they hold, work out whether either of us is behind.
     const key = requireCircle(message.circle).key;
-    const behind = message.summary ? syncReply(log, message.circle, message.summary) : null;
+    let behind = message.summary ? syncReply(log, message.circle, message.summary) : null;
+    // Two devices should always converge. If they are not (most likely because one
+    // runs a version of the app that keeps or counts records differently), stop
+    // rather than have their owners pass codes back and forth forever.
+    let stalled = false;
+    if (behind && message.summary) {
+      const state = `${message.circle}:${bytesToHex(message.summary)}:${bytesToHex(behind.summary)}`;
+      const answered = repliesGiven.get(state) ?? 0;
+      if (answered >= MAX_IDENTICAL_REPLIES) {
+        behind = null;
+        stalled = true;
+      } else {
+        repliesGiven.set(state, answered + 1);
+      }
+    }
     const reply = behind && encodeBundle(key, behind);
 
     // Photos can ride along with any bundle. Keep those a known tool refers to; ignore the rest.
@@ -808,8 +842,11 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       }
       return { kind: 'transferred', tool: view, holder: holderOf(view), reply };
     }
-    return { kind: 'synced', circle: circleView(requireCircle(message.circle)), added: fresh.length, refused, photos: photosKept, reply };
+    return { kind: 'synced', circle: circleView(requireCircle(message.circle)), added: fresh.length, refused, photos: photosKept, reply, stalled };
   };
+
+  /** How often each exact pairing of their summary and ours has been answered. Forgotten on restart. */
+  const repliesGiven = new Map<string, number>();
 
   /** Saves incoming photos that some known tool refers to and that check out. Returns how many were new. */
   const keepPhotos = async (photos: Uint8Array[]): Promise<number> => {
