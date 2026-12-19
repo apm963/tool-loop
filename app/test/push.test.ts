@@ -1,5 +1,5 @@
 import { MemoryStore, type Store } from '@toolloop/storage';
-import type { PushGateway, PushTarget } from '@toolloop/transport';
+import { MAX_PUSH_BYTES, type PushGateway, type PushTarget } from '@toolloop/transport';
 import { describe, expect, it } from 'vitest';
 import { receivePush } from '../src/notices';
 import { openSession, type Incoming, type Session } from '../src/session';
@@ -269,9 +269,9 @@ describe('who gets notified of what', () => {
     await alice.session.offer(drill, key(bob));
     await settle();
     expect(network.sent).toHaveLength(1);
-    expect(network.sent[0]!.bytes).toBeLessThanOrEqual(3000);
+    expect(network.sent[0]!.bytes).toBeLessThanOrEqual(MAX_PUSH_BYTES);
     // Anything larger is not sent at all, rather than failing at the relay.
-    expect(await alice.session.notify(key(bob), new Uint8Array(3001))).toBe(false);
+    expect(await alice.session.notify(key(bob), new Uint8Array(MAX_PUSH_BYTES + 1))).toBe(false);
   });
 
   it('shrugs off a subscription that no longer exists', async () => {

@@ -9,6 +9,8 @@
 // Built separately from the app (see build/service-worker.ts), which supplies
 // the two constants below.
 import { IndexedDbStore } from '@toolloop/storage';
+// Only the text encoding, not the whole transport package, which is written for pages, not workers.
+import { decodePush } from '@toolloop/transport/push-text';
 import { receivePush } from './notices';
 
 declare const self: ServiceWorkerGlobalScope;
@@ -54,12 +56,17 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
-      const data = event.data ? new Uint8Array(event.data.arrayBuffer()) : null;
-      const notice = await receivePush(new IndexedDbStore(), data).catch(() => ({
+      // Messages travel as base64 text: see MAX_PUSH_BYTES for why.
+      const data = decodePush(event.data?.text());
+      const notice = await receivePush(new IndexedDbStore(), data).catch((error: unknown) => {
+        // A notification must be shown regardless; leave a trace for whoever inspects the worker.
+        console.error('ToolLoop could not read a push message:', error);
+        return {
         title: 'ToolLoop',
         body: 'Something new from one of your circles. Open ToolLoop to see it.',
         tag: 'toolloop',
-      }));
+        };
+      });
       await self.registration.showNotification(notice.title, { body: notice.body, tag: notice.tag, icon: './icon-192.png' });
       // If the app happens to be open, tell it there is something in the inbox.
       for (const client of await self.clients.matchAll({ type: 'window' })) client.postMessage({ type: 'toolloop-inbox' });

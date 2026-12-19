@@ -21,7 +21,8 @@ export {
 } from './frames';
 export { fitsInLink, fromLink, MAX_LINK_LENGTH, toLink } from './link';
 export { joinTrystero, type JoinLive, type LiveHandlers, type LiveRoom } from './live';
-export { MAX_PUSH_BYTES, webPushGateway, type PushGateway, type PushTarget } from './push';
+export { webPushGateway, type PushGateway, type PushTarget } from './push';
+export { decodePush, encodePush, MAX_PUSH_BYTES } from './push-text';
 export { qrImage, type QrImage } from './qr';
 export { startScanner, type Scanner } from './scan';
 

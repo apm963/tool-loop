@@ -4,7 +4,10 @@
   "private": true,
   "license": "0BSD",
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./push-text": "./src/push-text.ts"
+  },
   "scripts": {
     "test": "vitest run",
     "coverage": "vitest run --coverage",

@@ -5,6 +5,7 @@
  * goes through a small relay that signs the request. Receiving is done by the
  * app's service worker, which the browser wakes when a message arrives.
  */
+import { encodePush, MAX_PUSH_BYTES } from './push-text';
 
 /** A device's push subscription: where to send, and the keys to encrypt for it (hex). */
 export interface PushTarget {
@@ -27,9 +28,6 @@ export interface PushGateway {
    */
   send(target: PushTarget, payload: Uint8Array): Promise<'sent' | 'gone' | 'failed'>;
 }
-
-/** What the relay accepts. Push services allow about 4 kB including encryption overhead. */
-export const MAX_PUSH_BYTES = 3000;
 
 const toHex = (bytes: ArrayBuffer | null) => Array.from(new Uint8Array(bytes ?? []), (b) => b.toString(16).padStart(2, '0')).join('');
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
@@ -74,7 +72,13 @@ export function webPushGateway(relayUrl: string): PushGateway {
       } catch {
         // Most likely an old subscription made for a different relay key. Replace it.
         await (await manager.getSubscription())?.unsubscribe();
-        return toTarget(await manager.subscribe(options));
+        try {
+          return toTarget(await manager.subscribe(options));
+        } catch {
+          throw new Error(
+            'This browser would not turn notifications on. Private windows cannot receive them; otherwise, check your connection and try again.',
+          );
+        }
       }
     },
 
@@ -97,7 +101,8 @@ export function webPushGateway(relayUrl: string): PushGateway {
               p256dh: toBase64Url(fromHex(target.p256dh)),
               auth: toBase64Url(fromHex(target.auth)),
             },
-            payload: toBase64Url(payload),
+            // The relay takes its payload as base64 of the bytes to deliver; those bytes are our base64 text.
+            payload: toBase64Url(new TextEncoder().encode(encodePush(payload))),
           }),
         });
         if (!response.ok) return 'failed';
