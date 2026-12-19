@@ -89,4 +89,10 @@ The build is plain static files and runs from any HTTPS host. Two things to know
 
 ## Contributing
 
-Issues and pull requests are welcome. For anything that changes how events are signed, validated or synced, please open an issue first: those rules have to stay identical on every device, and `DECISIONS.md` explains why they are the way they are.
+Issues and pull requests are welcome, and are accepted under the same licence as the rest of the project. For anything that changes how events are signed, validated or synced, please open an issue first: those rules have to stay identical on every device, and `DECISIONS.md` explains why they are the way they are.
+
+## Licence
+
+[0BSD](LICENSE). Use it, change it, sell it, fold it into something else: no permission needed and no credit required.
+
+You don't owe this project anything, not even a mention. If you improve it, though, please consider sending the change back here so everyone benefits. If now is not the time, later is fine too.
