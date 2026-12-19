@@ -584,6 +584,27 @@ describe('circles and lending', () => {
     pick();
     await seen('Frame the tool');
     await vi.waitFor(() => expect(button('Use this photo').disabled).toBe(false));
+
+    // Two fingers moving apart zoom in; the slider follows.
+    const canvas = document.querySelector<HTMLCanvasElement>('.cropper canvas')!;
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 300 }) as DOMRect;
+    const touch = (type: string, pointerId: number, clientX: number, clientY: number) =>
+      canvas.dispatchEvent(new PointerEvent(type, { pointerId, clientX, clientY, bubbles: true }));
+    expect(field('zoom').valueAsNumber).toBe(1);
+    touch('pointerdown', 1, 100, 150);
+    touch('pointerdown', 2, 200, 150);
+    touch('pointermove', 1, 50, 150);
+    touch('pointermove', 2, 250, 150);
+    expect(field('zoom').valueAsNumber).toBeCloseTo(2, 1);
+    // Lifting one finger and moving the other pans without changing the zoom.
+    touch('pointerup', 2, 250, 150);
+    touch('pointermove', 1, 120, 150);
+    expect(field('zoom').valueAsNumber).toBeCloseTo(2, 1);
+    touch('pointerup', 1, 120, 150);
+    // A trackpad pinch arrives as a wheel event with Ctrl held.
+    canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, ctrlKey: true, clientX: 150, clientY: 150, bubbles: true, cancelable: true }));
+    expect(field('zoom').valueAsNumber).toBeGreaterThan(2.5);
+
     button('Use this photo').click();
     await vi.waitFor(() => expect(document.querySelector('img.photo')?.getAttribute('src')).toMatch(/^blob:/));
     expect(text()).toContain('Change photo');

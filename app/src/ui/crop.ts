@@ -30,9 +30,30 @@ export function panCrop(crop: Crop, dx: number, dy: number, width: number, heigh
   return clampCrop({ ...crop, x: crop.x + dx, y: crop.y + dy }, width, height);
 }
 
-/** Sets the zoom (1 = the whole short side, 2 = half of it, ...) while keeping the crop's centre where it is. */
+/** How far in the crop may go: at 8, the square shows an eighth of the image's short side. */
+export const MAX_ZOOM = 8;
+
+/** How far a crop is zoomed in: 1 shows the image's whole short side, 2 half of it, and so on. */
+export function zoomOf(crop: Crop, width: number, height: number): number {
+  return Math.min(width, height) / crop.size;
+}
+
+/**
+ * Sets the zoom while keeping one point of the picture where it is on screen.
+ * `fx` and `fy` say where that point sits within the square, from 0 (left or
+ * top edge) to 1 (right or bottom edge): the spot between two fingers, or
+ * under the mouse.
+ */
+export function zoomCropAt(crop: Crop, zoom: number, fx: number, fy: number, width: number, height: number): Crop {
+  const size = Math.min(width, height) / Math.min(MAX_ZOOM, Math.max(1, zoom));
+  return clampCrop(
+    { size, x: crop.x + fx * crop.size - fx * size, y: crop.y + fy * crop.size - fy * size },
+    width,
+    height,
+  );
+}
+
+/** Sets the zoom while keeping the crop's centre where it is. */
 export function zoomCrop(crop: Crop, zoom: number, width: number, height: number): Crop {
-  const size = Math.min(width, height) / Math.max(1, zoom);
-  const centre = { x: crop.x + crop.size / 2, y: crop.y + crop.size / 2 };
-  return clampCrop({ size, x: centre.x - size / 2, y: centre.y - size / 2 }, width, height);
+  return zoomCropAt(crop, zoom, 0.5, 0.5, width, height);
 }
