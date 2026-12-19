@@ -18,9 +18,18 @@ export interface StoredCircle {
 export interface Settings {
   /** Whether this device connects to other members over the internet when they are online. Off unless turned on. */
   liveSync: boolean;
+  /** Remind about backing up once this many days have passed since the last one, if anything has changed. */
+  backupReminderDays: number;
 }
 
-export const DEFAULT_SETTINGS: Settings = { liveSync: false };
+export const DEFAULT_SETTINGS: Settings = { liveSync: false, backupReminderDays: 14 };
+
+/** What was on the device when a backup was last exported, so later changes can be noticed. */
+export interface BackupRecord {
+  at: number;
+  events: number;
+  circles: number;
+}
 
 /**
  * Durable storage for one device. Holds the identity and the raw signed
@@ -39,9 +48,9 @@ export interface Store {
   saveCircle(circle: StoredCircle): Promise<void>;
   loadSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;
-  /** When a backup was last exported from this device, or null if never. */
-  lastBackupAt(): Promise<number | null>;
-  recordBackup(at: number): Promise<void>;
+  /** The last backup exported from this device, or null if there has never been one. */
+  lastBackup(): Promise<BackupRecord | null>;
+  recordBackup(record: BackupRecord): Promise<void>;
   /** Erases everything, including the identity. There is no undo. */
   clear(): Promise<void>;
 }

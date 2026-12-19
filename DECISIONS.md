@@ -209,3 +209,16 @@ An offer is an ordinary event, so it reaches its recipient through any sync, liv
 **Application ID.** Reverse-DNS of a domain Adam controls, which is the convention both stores expect and gives a pattern for later apps (`xyz.mazzy.<app>`). `com.apm963.*` would imply owning apm963.com, and `mazzy-xyz` is not valid in an Android package name (no hyphens). Proposed, not yet used anywhere; it becomes permanent at the first store upload.
 
 **Hosting: S3 behind CloudFront** (stack `toolloop-hosting`, us-east-1, live since 2026-12-18). S3 website hosting alone is HTTP-only, and the app needs HTTPS for the camera, the service worker and installation. CloudFront also allows things GitHub Pages cannot: a real CSP response header including `frame-ancestors` (see decision 18), and the correct content type for the extensionless `apple-app-site-association` file that iOS Universal Links require. mazzy.xyz itself is already S3 behind CloudFront. Its certificate does not cover subdomains and its DNS is at the registrar, not Route 53, so this stack has its own certificate, and two CNAME records were added by hand: the certificate validation record (keep it; renewal depends on it) and `toolloop` pointing at the distribution.
+
+## 41. Categories: free text, compared without case, shown in one spelling (2026-12-18)
+
+A category is whatever the owner typed; the form suggests a built-in list of 36 plus every category already in use on tools the user can see, without restricting the choice (`app/src/categories.ts`). Two categories are the same if they match ignoring case and spacing.
+
+The event keeps the spelling, not a lowercased key, because a key alone cannot be turned back into "Ladders & access". Convergence comes from two places instead: on save, a category matching a known one is stored with the known spelling; on display, every variant is shown in one spelling (the suggested one, else the most used, ties broken alphabetically so all devices agree). Browse can filter by category.
+
+## 42. Backup reminders depend on change, not just time (2026-12-18)
+
+The app records how many events and circles existed when a backup was exported. It reminds only when both are true: something has been added since, and the chosen number of days (default 14, range 1 to 365, set under "You") has passed. With no backup at all it reminds as soon as there is a tool or circle to lose. Supersedes the staleness note in decision 34.
+
+"Changed" counts everything on the device, including records that arrived from friends, so in a busy circle the reminder will recur every interval even if the user did nothing themselves.
+

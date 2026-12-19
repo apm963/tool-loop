@@ -119,6 +119,32 @@ describe('inventory', () => {
     expect(text()).toContain('Not lending right now');
   });
 
+  it('suggests categories without restricting them, and shows one spelling', async () => {
+    await mount();
+    await onboard('Adam');
+    button('Add tool').click();
+    const input = field('category');
+    expect(input.getAttribute('list')).toBe('category-suggestions');
+    const options = [...document.querySelectorAll('#category-suggestions option')].map((o) => o.getAttribute('value'));
+    expect(options).toContain('Power tools');
+    expect(options.length).toBeGreaterThanOrEqual(30);
+
+    type('name', 'Drill');
+    type('category', 'power TOOLS');
+    submit();
+    await seen('Power tools');
+    expect(text()).not.toContain('power TOOLS');
+
+    // Anything not on the list is accepted, and is suggested from then on.
+    button('Add tool').click();
+    type('name', 'Smoker');
+    type('category', 'Beekeeping');
+    submit();
+    await seen('Beekeeping');
+    button('Add tool').click();
+    expect([...document.querySelectorAll('#category-suggestions option')].map((o) => o.getAttribute('value'))).toContain('Beekeeping');
+  });
+
   it('keeps the user on the form when the name is blank', async () => {
     await mount();
     type('displayName', '   ');
@@ -278,8 +304,9 @@ describe('circles and lending', () => {
     submit();
     await seen('Backup saved');
     expect(saved[0]).toMatch(/^toolloop-backup-\d{4}-\d\d-\d\d\.toolloop-backup$/);
-    expect(me.lastBackup()).not.toBeNull();
+    expect(me.backupStatus().last).not.toBeNull();
     expect(text()).toContain('Last backup:');
+    expect(text()).toContain('Nothing has changed since');
 
     expect(button('Erase everything').disabled).toBe(true);
     type('eraseConfirm', 'ERASE');
@@ -389,6 +416,45 @@ describe('circles and lending', () => {
     await onboard('Adam');
     button('You').click();
     expect(text()).not.toContain('Live sync');
+  });
+
+  it('filters the catalog by category, matching whatever the capitalisation', async () => {
+    const alice = await friend('Alice');
+    await alice.addTool({ name: 'Ladder', category: 'Ladders & access' });
+    await alice.addTool({ name: 'Drill', category: 'power tools' });
+    await alice.addTool({ name: 'Rope' });
+    const circle = await alice.createCircle('Elm Street');
+    const { session: me } = await mount();
+    await onboard('Bob');
+    const invite = await me.receive(alice.inviteMessage(circle));
+    if (invite.kind !== 'invite') throw new Error('expected invite');
+    await me.join(invite.invite);
+    const reply = await alice.receive(me.syncMessage(circle));
+    if (reply.kind !== 'synced' || !reply.reply) throw new Error('expected reply');
+    await me.receive(reply.reply);
+
+    button('Browse').click();
+    await seen('Ladder');
+    const labels = [...field<HTMLSelectElement>('categoryFilter').options].map((o) => o.textContent);
+    expect(labels).toEqual(['All categories', 'Ladders & access', 'Power tools']);
+    choose('categoryFilter', 'power tools');
+    expect(document.querySelectorAll('.tool')).toHaveLength(1);
+    expect(text()).toContain('Drill');
+    expect(text()).not.toContain('Rope');
+    choose('categoryFilter', '');
+    expect(document.querySelectorAll('.tool')).toHaveLength(3);
+  });
+
+  it('lets the backup reminder interval be changed', async () => {
+    const { session: me } = await mount();
+    await onboard('Adam');
+    button('You').click();
+    const days = field('backupReminderDays');
+    expect(days.value).toBe('14');
+    days.value = '30';
+    days.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(me.backupStatus().reminderDays).toBe(30));
+    expect(text()).toContain('only reminded if something has changed');
   });
 
   it('explains a code it cannot use', async () => {

@@ -1,5 +1,5 @@
 import type { Listing, ToolDetails, ToolView } from '@toolloop/core';
-import { createSignal, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 
 // Mirrors the limits in core's event schema, so the browser stops over-long input before signing does.
 const MAX_NAME = 100;
@@ -7,6 +7,8 @@ const MAX_CATEGORY = 40;
 const MAX_NOTES = 500;
 
 export function ToolForm(props: {
+  /** Categories to suggest. Anything else may still be typed. */
+  categories: string[];
   /** Present when editing. Editing also offers the listing choice. */
   initial?: ToolView;
   submitLabel: string;
@@ -53,7 +55,12 @@ export function ToolForm(props: {
           value={category()}
           onInput={(e) => setCategory(e.currentTarget.value)}
           maxLength={MAX_CATEGORY}
+          list="category-suggestions"
+          autocomplete="off"
         />
+        <datalist id="category-suggestions">
+          <For each={props.categories}>{(label) => <option value={label} />}</For>
+        </datalist>
       </label>
       <label>
         Notes <span class="optional">optional</span>

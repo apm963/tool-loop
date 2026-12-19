@@ -1,14 +1,46 @@
 import type { ToolId } from '@toolloop/core';
-import { createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import { categoryKey } from '../categories';
 import type { Session } from '../session';
 import { Share } from '../ui/Share';
 import { ToolCard } from './Tools';
 
 /** Everyone else's tools: the catalog a circle shares. */
 export function Browse(props: { session: Session; onOpen(tool: ToolId): void }) {
+  const [filter, setFilter] = createSignal('');
+
+  /** The categories actually present in the catalog, for the filter. */
+  const present = createMemo(() => {
+    const keys = new Set(props.session.catalog().flatMap((g) => g.tools.flatMap((t) => (t.category ? [categoryKey(t.category)] : []))));
+    return props.session.categories().filter((c) => keys.has(c.key));
+  });
+  const groups = createMemo(() =>
+    props.session
+      .catalog()
+      .map((g) => ({ ...g, tools: g.tools.filter((t) => !filter() || (t.category && categoryKey(t.category) === filter())) }))
+      .filter((g) => g.tools.length > 0),
+  );
+
   return (
     <>
       <h1>Browse</h1>
+      <Show when={present().length > 0}>
+        <label>
+          Category
+          <select name="categoryFilter" onChange={(e) => setFilter(e.currentTarget.value)}>
+            <option value="" selected={filter() === ''}>
+              All categories
+            </option>
+            <For each={present()}>
+              {(c) => (
+                <option value={c.key} selected={filter() === c.key}>
+                  {c.label}
+                </option>
+              )}
+            </For>
+          </select>
+        </label>
+      </Show>
       <Show
         when={props.session.catalog().length > 0}
         fallback={
@@ -19,7 +51,7 @@ export function Browse(props: { session: Session; onOpen(tool: ToolId): void }) 
           </p>
         }
       >
-        <For each={props.session.catalog()}>
+        <For each={groups()}>
           {(group) => (
             <section>
               <h2>{group.owner.name}</h2>

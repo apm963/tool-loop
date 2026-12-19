@@ -3,6 +3,7 @@ import {
   DEFAULT_SETTINGS,
   DIFFERENT_IDENTITY,
   sameKey,
+  type BackupRecord,
   type Settings,
   type Store,
   type StoredCircle,
@@ -14,7 +15,7 @@ export class MemoryStore implements Store {
   private identity: StoredIdentity | null = null;
   private readonly events = new Map<EventId, Uint8Array>();
   private readonly circles = new Map<CircleId, StoredCircle>();
-  private backupAt: number | null = null;
+  private backup: BackupRecord | null = null;
   private settings: Settings = DEFAULT_SETTINGS;
 
   async loadIdentity(): Promise<StoredIdentity | null> {
@@ -52,19 +53,19 @@ export class MemoryStore implements Store {
     this.settings = { ...settings };
   }
 
-  async lastBackupAt(): Promise<number | null> {
-    return this.backupAt;
+  async lastBackup(): Promise<BackupRecord | null> {
+    return this.backup && { ...this.backup };
   }
 
-  async recordBackup(at: number): Promise<void> {
-    this.backupAt = at;
+  async recordBackup(record: BackupRecord): Promise<void> {
+    this.backup = { ...record };
   }
 
   async clear(): Promise<void> {
     this.identity = null;
     this.events.clear();
     this.circles.clear();
-    this.backupAt = null;
+    this.backup = null;
     this.settings = DEFAULT_SETTINGS;
   }
 }

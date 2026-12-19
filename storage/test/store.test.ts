@@ -72,18 +72,19 @@ describe.each(implementations)('%s', (_name, make) => {
 
   it('keeps settings across a reopen, defaulting to live sync off', async () => {
     const open = make();
-    expect(await open().loadSettings()).toEqual({ liveSync: false });
-    await open().saveSettings({ liveSync: true });
-    expect(await open().loadSettings()).toEqual({ liveSync: true });
+    const defaults = { liveSync: false, backupReminderDays: 14 };
+    expect(await open().loadSettings()).toEqual(defaults);
+    await open().saveSettings({ liveSync: true, backupReminderDays: 30 });
+    expect(await open().loadSettings()).toEqual({ liveSync: true, backupReminderDays: 30 });
     await open().clear();
-    expect(await open().loadSettings()).toEqual({ liveSync: false });
+    expect(await open().loadSettings()).toEqual(defaults);
   });
 
   it('remembers when the last backup was made', async () => {
     const open = make();
-    expect(await open().lastBackupAt()).toBeNull();
-    await open().recordBackup(777);
-    expect(await open().lastBackupAt()).toBe(777);
+    expect(await open().lastBackup()).toBeNull();
+    await open().recordBackup({ at: 777, events: 12, circles: 2 });
+    expect(await open().lastBackup()).toEqual({ at: 777, events: 12, circles: 2 });
   });
 
   it('erases everything on clear, after which a different identity can be saved', async () => {
@@ -92,13 +93,13 @@ describe.each(implementations)('%s', (_name, make) => {
     await open().saveIdentity(stored);
     await open().appendEvents([createTool(me, { name: 'Drill' }, { now: 1 })]);
     await open().saveCircle({ id: circleIdOf(key), name: 'Elm', key, joinedAt: 1 });
-    await open().recordBackup(5);
+    await open().recordBackup({ at: 5, events: 1, circles: 1 });
     await open().clear();
     const store = open();
     expect(await store.loadIdentity()).toBeNull();
     expect(await store.loadEvents()).toEqual([]);
     expect(await store.loadCircles()).toEqual([]);
-    expect(await store.lastBackupAt()).toBeNull();
+    expect(await store.lastBackup()).toBeNull();
     await store.saveIdentity({ ...stored, secretKey: generateIdentity().secretKey });
   });
 
@@ -136,9 +137,9 @@ describe('openLog', () => {
       loadEvents: async () => [wire, corrupt],
       loadCircles: async () => [],
       saveCircle: async () => {},
-      loadSettings: async () => ({ liveSync: false }),
+      loadSettings: async () => ({ liveSync: false, backupReminderDays: 14 }),
       saveSettings: async () => {},
-      lastBackupAt: async () => null,
+      lastBackup: async () => null,
       recordBackup: async () => {},
       clear: async () => {},
     };
@@ -175,6 +176,39 @@ describe('IndexedDbStore upgrade', () => {
     expect(await store.loadIdentity()).toEqual(stored);
     expect(await store.loadEvents()).toHaveLength(1);
     expect(await store.loadCircles()).toEqual([]);
+  });
+});
+
+describe('IndexedDbStore values written by earlier versions', () => {
+  const seed = (idb: IDBFactory, key: string, value: unknown) =>
+    new Promise<void>((resolve, reject) => {
+      const request = idb.open('test', 2);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('meta');
+        request.result.createObjectStore('events', { keyPath: 'id' });
+        request.result.createObjectStore('circles', { keyPath: 'id' });
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const tx = request.result.transaction('meta', 'readwrite');
+        tx.objectStore('meta').put(value, key);
+        tx.oncomplete = () => {
+          request.result.close();
+          resolve();
+        };
+      };
+    });
+
+  it('reads a backup time stored as a bare number, treating its contents as unknown', async () => {
+    const idb = new IDBFactory();
+    await seed(idb, 'lastBackupAt', 12345);
+    expect(await new IndexedDbStore('test', idb).lastBackup()).toEqual({ at: 12345, events: -1, circles: -1 });
+  });
+
+  it('fills in settings that did not exist when they were saved', async () => {
+    const idb = new IDBFactory();
+    await seed(idb, 'settings', { liveSync: true });
+    expect(await new IndexedDbStore('test', idb).loadSettings()).toEqual({ liveSync: true, backupReminderDays: 14 });
   });
 });
 

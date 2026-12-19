@@ -1,6 +1,6 @@
 import { MIN_PASSPHRASE, type Persistence } from '@toolloop/storage';
 import { createSignal, Show } from 'solid-js';
-import type { Person, Session } from '../session';
+import { MAX_REMINDER_DAYS, type Person, type Session } from '../session';
 import { saveFile } from '../ui/files';
 import { formatDate } from '../ui/format';
 
@@ -84,8 +84,13 @@ export function You(props: { session: Session; profile: Person }) {
       <section>
         <h2>Backup</h2>
         <p>
-          <Show when={props.session.lastBackup()} fallback={<strong>You have never made a backup.</strong>}>
-            {(at) => <>Last backup: {formatDate(at())}.</>}
+          <Show when={props.session.backupStatus().last} fallback={<strong>You have never made a backup.</strong>}>
+            {(at) => (
+              <>
+                Last backup: {formatDate(at())}.{' '}
+                {props.session.backupStatus().changed ? 'Things have changed since.' : 'Nothing has changed since.'}
+              </>
+            )}
           </Show>{' '}
           A backup file holds your identity, your circles and every record, locked with a passphrase. It is the only
           way to recover from a lost device, and how you move to a new one.
@@ -131,6 +136,26 @@ export function You(props: { session: Session; profile: Person }) {
             </button>
           </div>
         </form>
+      </section>
+
+      <section>
+        <h2>Backup reminders</h2>
+        <label>
+          Remind me after this many days
+          <input
+            type="number"
+            name="backupReminderDays"
+            min="1"
+            max={MAX_REMINDER_DAYS}
+            inputMode="numeric"
+            value={props.session.backupStatus().reminderDays}
+            onChange={(e) => {
+              const days = e.currentTarget.valueAsNumber;
+              if (Number.isFinite(days)) void props.session.setBackupReminderDays(days);
+            }}
+          />
+        </label>
+        <p class="muted">You are only reminded if something has changed since your last backup.</p>
       </section>
 
       <section>

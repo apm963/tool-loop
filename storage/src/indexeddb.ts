@@ -3,6 +3,7 @@ import {
   DEFAULT_SETTINGS,
   DIFFERENT_IDENTITY,
   sameKey,
+  type BackupRecord,
   type Settings,
   type Store,
   type StoredCircle,
@@ -92,14 +93,17 @@ export class IndexedDbStore implements Store {
     await committed(tx);
   }
 
-  async lastBackupAt(): Promise<number | null> {
+  async lastBackup(): Promise<BackupRecord | null> {
     const tx = (await this.open()).transaction(META, 'readonly');
-    return (await result<number | undefined>(tx.objectStore(META).get(BACKUP_KEY))) ?? null;
+    const saved = await result<BackupRecord | number | undefined>(tx.objectStore(META).get(BACKUP_KEY));
+    // Earlier versions stored only the time. Without counts, assume things have changed since.
+    if (typeof saved === 'number') return { at: saved, events: -1, circles: -1 };
+    return saved ?? null;
   }
 
-  async recordBackup(at: number): Promise<void> {
+  async recordBackup(record: BackupRecord): Promise<void> {
     const tx = (await this.open()).transaction(META, 'readwrite');
-    tx.objectStore(META).put(at, BACKUP_KEY);
+    tx.objectStore(META).put({ ...record }, BACKUP_KEY);
     await committed(tx);
   }
 

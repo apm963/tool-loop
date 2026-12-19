@@ -49,6 +49,7 @@ import {
   type StoredCircle,
 } from '@toolloop/storage';
 import { frameCount, type JoinLive } from '@toolloop/transport';
+import { categoryKey, categoryLabels, tidyCategory } from './categories';
 import { startLive, type LiveSync } from './live';
 import { createSignal, type Accessor } from 'solid-js';
 
@@ -79,6 +80,19 @@ export interface WaitingOffer {
   offer: PendingOffer;
   from: Person;
 }
+
+export interface BackupStatus {
+  /** When the last backup was made, or null if never. */
+  last: number | null;
+  /** Whether anything has been added to this device since then. */
+  changed: boolean;
+  /** Whether it is time to remind the user. */
+  due: boolean;
+  reminderDays: number;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const MAX_REMINDER_DAYS = 365;
 
 /** What a scanned code, opened link or imported file turned out to be. */
 export type Incoming =
@@ -116,8 +130,12 @@ export interface Session {
   /** Whether live sync can be used here at all, and whether it is switched on. */
   live: Accessor<{ available: boolean; enabled: boolean }>;
   persistence: Accessor<Persistence>;
-  /** When a backup was last exported from this device, or null if never. */
-  lastBackup: Accessor<number | null>;
+  backupStatus: Accessor<BackupStatus>;
+  /**
+   * Every category worth suggesting: the built-in list plus any in use on tools
+   * this user can see, each with the one spelling to show for it.
+   */
+  categories: Accessor<{ key: string; label: string }[]>;
   /** What has happened recently to any tool this user can see, newest first. */
   activity: Accessor<{ tool: ToolView; entry: HistoryEntry }[]>;
   /** Stored events that failed verification on load and were ignored. */
@@ -130,6 +148,8 @@ export interface Session {
    * `isReturn` separates giving it back from lending it (on) to someone new.
    */
   recipients(tool: ToolView): Recipient[];
+  /** The spelling to show for a category, however it was typed. */
+  categoryLabel(category: string): string;
   /** True if any loan of this tool is past its due date. */
   overdue(tool: ToolView): boolean;
 
@@ -149,6 +169,8 @@ export interface Session {
   accept(tool: ToolId, offer: EventId): Promise<Uint8Array>;
   requestMessage(tool: ToolId, note: string): Uint8Array;
 
+  /** How many days may pass, with unsaved changes, before the app reminds about backing up. */
+  setBackupReminderDays(days: number): Promise<void>;
   /** Turns live sync on or off. The choice is remembered. */
   setLive(enabled: boolean): Promise<void>;
 
@@ -177,14 +199,15 @@ const AUTHORING_MESSAGES: Partial<Record<AuthoringErrorCode, string>> = {
 };
 
 export async function openSession(store: Store, deps: SessionDeps): Promise<Session> {
-  const [{ log, skipped }, stored, storedCircles, initialPersistence, initialBackup, settings] = await Promise.all([
+  const [{ log, skipped }, stored, storedCircles, initialPersistence, initialBackup, savedSettings] = await Promise.all([
     openLog(store),
     store.loadIdentity(),
     store.loadCircles(),
     deps.checkPersistence(),
-    store.lastBackupAt(),
+    store.lastBackup(),
     store.loadSettings(),
   ]);
+  let settings = savedSettings;
 
   let identity: Identity | null = stored ? identityFromSecret(stored.secretKey) : null;
   const circleKeys = new Map<CircleId, StoredCircle>(storedCircles.map((c) => [c.id, c]));
@@ -195,6 +218,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
   const [lastBackup, setLastBackup] = createSignal(initialBackup);
   const derived = <T>(compute: () => T): Accessor<T> => () => (version(), compute());
   const [liveEnabled, setLiveEnabled] = createSignal(settings.liveSync);
+  const [reminderDays, setReminderDays] = createSignal(settings.backupReminderDays);
   const [online, setOnline] = createSignal<ReadonlyMap<CircleId, number>>(new Map());
   let live: LiveSync | undefined;
 
@@ -317,7 +341,20 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     }),
     live: () => ({ available: deps.joinLive !== undefined, enabled: liveEnabled() }),
     persistence,
-    lastBackup,
+    backupStatus: derived(() => {
+      const last = lastBackup();
+      const days = reminderDays();
+      if (!last) {
+        // Nothing to lose yet beyond a name; start reminding once there is.
+        const anything = circleKeys.size > 0 || log.views().some((v) => v.owner === identity?.publicKey);
+        return { last: null, changed: anything, due: anything, reminderDays: days };
+      }
+      const changed = last.events !== log.size || last.circles !== circleKeys.size;
+      return { last: last.at, changed, due: changed && deps.now() - last.at >= days * DAY_MS, reminderDays: days };
+    }),
+    categories: derived(() =>
+      [...labels()].map(([key, label]) => ({ key, label })).sort((a, b) => a.label.localeCompare(b.label)),
+    ),
     activity: derived(() => {
       const me = identity?.publicKey;
       const visible = peers();
@@ -346,6 +383,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
         .sort((a, b) => Number(b.isReturn) - Number(a.isReturn) || byName(a.person, b.person));
     },
 
+    categoryLabel: (category) => (version(), labels().get(categoryKey(category)) ?? tidyCategory(category)),
     overdue: (tool) => isOverdue(tool, deps.now()),
 
     async createIdentity(displayName) {
@@ -365,13 +403,13 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     },
 
     async addTool(details) {
-      await commit(createTool(requireIdentity(), clean(details), { now: deps.now() }));
+      await commit(createTool(requireIdentity(), tidy(details), { now: deps.now() }));
     },
 
     async editTool(tool, details) {
       const view = requireTool(tool);
       await commit(
-        authoring(() => updateTool(requireIdentity(), view, { ...clean(details), listing: details.listing }, deps.now())),
+        authoring(() => updateTool(requireIdentity(), view, { ...tidy(details), listing: details.listing }, deps.now())),
       );
     },
 
@@ -455,8 +493,17 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       });
     },
 
+    async setBackupReminderDays(days) {
+      const whole = Math.min(MAX_REMINDER_DAYS, Math.max(1, Math.round(days)));
+      if (!Number.isFinite(whole)) throw new Error('Enter a number of days.');
+      settings = { ...settings, backupReminderDays: whole };
+      await store.saveSettings(settings);
+      setReminderDays(whole);
+    },
+
     async setLive(enabled) {
-      await store.saveSettings({ ...settings, liveSync: enabled });
+      settings = { ...settings, liveSync: enabled };
+      await store.saveSettings(settings);
       setLiveEnabled(enabled);
       if (enabled) connect();
       else {
@@ -467,9 +514,9 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
 
     async backup(passphrase) {
       const file = await exportBackup(store, passphrase);
-      const at = deps.now();
-      await store.recordBackup(at);
-      setLastBackup(at);
+      const record = { at: deps.now(), events: log.size, circles: circleKeys.size };
+      await store.recordBackup(record);
+      setLastBackup(record);
       return file;
     },
 
@@ -577,6 +624,35 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     return frameCount(withSummary) <= frameCount(plain) ? withSummary : plain;
   };
 
+  /** One spelling per category, from the tools this user can see. */
+  const labels = (): Map<string, string> => {
+    const me = identity?.publicKey;
+    const visible = peers();
+    return categoryLabels(
+      log
+        .views()
+        .filter((v) => v.owner === me || visible.has(v.owner) || v.current?.holder === me)
+        .flatMap((v) => (v.category ? [v.category] : [])),
+    );
+  };
+
+  /**
+   * Trims text and drops optional fields left blank, since the event format has
+   * no empty strings. A category that matches a known one, ignoring case and
+   * spacing, is saved with the known spelling so a circle converges on it.
+   */
+  const tidy = (details: ToolDetails): ToolDetails => {
+    const typed = tidyCategory(details.category ?? '');
+    const category = labels().get(categoryKey(typed)) ?? typed;
+    const notes = details.notes?.trim();
+    return {
+      name: details.name.trim(),
+      ...(category ? { category } : {}),
+      ...(notes ? { notes } : {}),
+      ...(details.photo ? { photo: details.photo } : {}),
+    };
+  };
+
   /** Joins the live rooms, if live sync is on, possible here, and there is someone to be. */
   const connect = () => {
     if (live || !liveEnabled() || !deps.joinLive || !identity) return;
@@ -598,18 +674,6 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
   const holderOf = (view: ToolView): Person | null => (view.current?.holder ? person(view.current.holder) : null);
 
   return session;
-}
-
-/** Trims text and drops optional fields left blank, since the event format has no empty strings. */
-function clean(details: ToolDetails): ToolDetails {
-  const category = details.category?.trim();
-  const notes = details.notes?.trim();
-  return {
-    name: details.name.trim(),
-    ...(category ? { category } : {}),
-    ...(notes ? { notes } : {}),
-    ...(details.photo ? { photo: details.photo } : {}),
-  };
 }
 
 function byName(a: Person, b: Person): number {

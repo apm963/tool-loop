@@ -62,6 +62,7 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
           <Match when={mode().name === 'edit'}>
             <h1>Edit tool</h1>
             <ToolForm
+              categories={props.session.categories().map((c) => c.label)}
               initial={view()}
               submitLabel="Save changes"
               onCancel={() => setMode({ name: 'view' })}
@@ -171,7 +172,7 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
             </button>
             <h1>{view().name}</h1>
             <Show when={view().category}>
-              <p class="category">{view().category}</p>
+              {(category) => <p class="category">{props.session.categoryLabel(category())}</p>}
             </Show>
             <Show when={view().notes}>
               <p class="notes">{view().notes}</p>

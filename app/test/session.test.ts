@@ -141,8 +141,8 @@ describe('identity and inventory', () => {
       saveCircle: (c) => backing.saveCircle(c),
       loadSettings: () => backing.loadSettings(),
       saveSettings: (s) => backing.saveSettings(s),
-      lastBackupAt: () => backing.lastBackupAt(),
-      recordBackup: (at) => backing.recordBackup(at),
+      lastBackup: () => backing.lastBackup(),
+      recordBackup: (record) => backing.recordBackup(record),
       clear: () => backing.clear(),
       appendEvents: async (events) => {
         if (failing) throw new Error('disk full');
@@ -486,10 +486,10 @@ describe('backup, restore and erase', () => {
     const bob = await device('Bob');
     await alice.addTool({ name: 'Drill' });
     const circle = await pair(alice, bob);
-    expect(alice.lastBackup()).toBeNull();
+    expect(alice.backupStatus().last).toBeNull();
 
     const file = await alice.backup('correct horse battery');
-    expect(alice.lastBackup()).not.toBeNull();
+    expect(alice.backupStatus().last).not.toBeNull();
 
     const newPhone = new MemoryStore();
     let restarted = 0;
@@ -602,5 +602,106 @@ describe('lending on', () => {
     const { alice, bob, drill, key } = await setup();
     await lend(alice, bob, drill);
     await expect(bob.offer(drill, key(alice), { due: 5 })).rejects.toThrow(/cannot have a due date/);
+  });
+});
+
+describe('categories', () => {
+  it('saves a known category in its known spelling and tidies an unknown one', async () => {
+    const session = await device('Adam');
+    await session.addTool({ name: 'Drill', category: '  power   TOOLS ' });
+    await session.addTool({ name: 'Smoker', category: ' bee  keeping ' });
+    const [drill, smoker] = session.tools();
+    expect(drill?.category).toBe('Power tools');
+    expect(smoker?.category).toBe('bee keeping');
+    // Later tools converge on the spelling already in use.
+    await session.addTool({ name: 'Veil', category: 'Bee Keeping' });
+    expect(session.tools().find((t) => t.name === 'Veil')?.category).toBe('bee keeping');
+  });
+
+  it('suggests built-in categories plus those friends use, and resolves one label for each', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    await bob.addTool({ name: 'Smoker', category: 'Beekeeping' });
+    expect(alice.categories().some((c) => c.label === 'Beekeeping')).toBe(false);
+    await pair(alice, bob);
+    expect(alice.categories().find((c) => c.key === 'beekeeping')).toEqual({ key: 'beekeeping', label: 'Beekeeping' });
+    expect(alice.categories().find((c) => c.key === 'garden')?.label).toBe('Garden');
+    expect(alice.categoryLabel('GARDEN')).toBe('Garden');
+    expect(alice.categoryLabel('  bee\tkeeping ')).toBe('bee keeping');
+    expect(alice.categoryLabel('BEEKEEPING')).toBe('Beekeeping');
+    // Alice's own tool adopts Bob's spelling.
+    await alice.addTool({ name: 'Hive tool', category: 'beekeeping' });
+    expect(alice.tools()[0]?.category).toBe('Beekeeping');
+  });
+});
+
+describe('backup reminders', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('reminds at once when there is something to lose and no backup', async () => {
+    const session = await device('Adam');
+    expect(session.backupStatus()).toMatchObject({ last: null, due: false, reminderDays: 14 });
+    await session.addTool({ name: 'Drill' });
+    expect(session.backupStatus()).toMatchObject({ last: null, changed: true, due: true });
+  });
+
+  it('reminds again only when the interval has passed and something has changed', async () => {
+    const store = new MemoryStore();
+    const session = await device('Adam', store);
+    await session.addTool({ name: 'Drill' });
+    await session.backup('correct horse battery');
+    expect(session.backupStatus()).toMatchObject({ changed: false, due: false });
+
+    // Time alone is not a reason to nag.
+    clock += 30 * DAY;
+    expect(session.backupStatus()).toMatchObject({ changed: false, due: false });
+
+    // A change alone is not either, until the interval has passed.
+    await session.backup('correct horse battery');
+    await session.addTool({ name: 'Saw' });
+    expect(session.backupStatus()).toMatchObject({ changed: true, due: false });
+    clock += 13 * DAY;
+    expect(session.backupStatus().due).toBe(false);
+    clock += 2 * DAY;
+    expect(session.backupStatus().due).toBe(true);
+
+    // The state survives a restart, and a fresh backup clears it.
+    const reopened = await openSession(store, deps());
+    expect(reopened.backupStatus()).toMatchObject({ changed: true, due: true });
+    await reopened.backup('correct horse battery');
+    expect(reopened.backupStatus()).toMatchObject({ changed: false, due: false });
+  });
+
+  it('counts a new circle as a change', async () => {
+    const session = await device('Adam');
+    await session.backup('correct horse battery');
+    await session.createCircle('Elm');
+    clock += 15 * DAY;
+    expect(session.backupStatus()).toMatchObject({ changed: true, due: true });
+  });
+
+  it('lets the interval be changed, within sensible bounds, and remembers it', async () => {
+    const store = new MemoryStore();
+    const session = await device('Adam', store);
+    await session.backup('correct horse battery');
+    await session.addTool({ name: 'Drill' });
+    clock += 5 * DAY;
+    expect(session.backupStatus().due).toBe(false);
+    await session.setBackupReminderDays(3);
+    expect(session.backupStatus()).toMatchObject({ due: true, reminderDays: 3 });
+
+    await session.setBackupReminderDays(0);
+    expect(session.backupStatus().reminderDays).toBe(1);
+    await session.setBackupReminderDays(9999);
+    expect(session.backupStatus().reminderDays).toBe(365);
+    await session.setBackupReminderDays(7.4);
+    expect((await openSession(store, deps())).backupStatus().reminderDays).toBe(7);
+
+    // Changing one setting does not undo another.
+    await session.setLive(true);
+    await session.setBackupReminderDays(21);
+    expect(await store.loadSettings()).toEqual({ liveSync: true, backupReminderDays: 21 });
+    await session.setLive(false);
+    expect(await store.loadSettings()).toEqual({ liveSync: false, backupReminderDays: 21 });
   });
 });

@@ -1,7 +1,7 @@
 import type { ToolId, ToolView } from '@toolloop/core';
 import { createSignal, For, Show } from 'solid-js';
 import type { Session, WaitingOffer } from '../session';
-import { whereabouts } from '../ui/format';
+import { formatDate, whereabouts } from '../ui/format';
 import { ToolForm } from './ToolForm';
 
 const LISTING: Record<ToolView['listing'], string | null> = {
@@ -16,7 +16,9 @@ export function ToolCard(props: { session: Session; tool: ToolView; onOpen(): vo
       <button type="button" class="tool" onClick={() => props.onOpen()}>
         <span class="tool-main">
           <strong>{props.tool.name}</strong>
-          <Show when={props.caption ?? props.tool.category}>{(text) => <span class="category">{text()}</span>}</Show>
+          <Show when={props.caption ?? (props.tool.category && props.session.categoryLabel(props.tool.category))}>
+            {(text) => <span class="category">{text()}</span>}
+          </Show>
           <span class="badges">
             <span class="badge" data-status={props.tool.status}>
               {whereabouts(props.session, props.tool)}
@@ -50,6 +52,7 @@ export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onR
         <>
           <h1>Add a tool</h1>
           <ToolForm
+            categories={props.session.categories().map((c) => c.label)}
             submitLabel="Add tool"
             onCancel={() => setAdding(false)}
             onSubmit={async (details) => {
@@ -60,11 +63,27 @@ export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onR
         </>
       }
     >
-      <Show when={props.session.lastBackup() === null && props.session.tools().length + props.session.circles().length > 0}>
-        <div class="notice">
-          <strong>You have no backup.</strong>
-          <p>If this device is lost or its browser data cleared, your identity goes with it. Make a backup under “You”.</p>
-        </div>
+      <Show when={props.session.backupStatus().due && props.session.backupStatus()}>
+        {(status) => (
+          <div class="notice">
+            <Show
+              when={status().last}
+              fallback={
+                <>
+                  <strong>You have no backup.</strong>
+                  <p>If this device is lost or its browser data cleared, your identity goes with it. Make a backup under “You”.</p>
+                </>
+              }
+            >
+              {(last) => (
+                <>
+                  <strong>Time for a fresh backup.</strong>
+                  <p>Things have changed since your last one on {formatDate(last())}. Make a new backup under “You”.</p>
+                </>
+              )}
+            </Show>
+          </div>
+        )}
       </Show>
       <Show when={props.session.waiting().length > 0}>
         <section class="waiting">
