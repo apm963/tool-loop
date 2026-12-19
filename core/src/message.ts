@@ -61,6 +61,12 @@ export interface Bundle {
    * not signed by the tool's owner.
    */
   label?: string;
+  /**
+   * On a reply: the receiver's summary that this message answers. It tells the
+   * receiver that the sender has seen what they hold, which is how an exchange
+   * that is going nowhere can be told apart from one whose replies went astray.
+   */
+  seen?: Uint8Array;
   /** IDs of photos the sender would like, if the receiver has them. */
   wants?: string[];
   /** Photos, as raw image bytes. Each is identified and checked by its hash, so they need no signature. */
@@ -87,6 +93,7 @@ export function encodeBundle(
     label?: string;
     wants?: string[];
     photos?: Uint8Array[];
+    seen?: Uint8Array;
   },
 ): Uint8Array {
   const circle = hexToBytes(circleIdOf(key));
@@ -98,6 +105,7 @@ export function encodeBundle(
     bundle.label ? bundle.label.slice(0, MAX_LABEL) : null,
     bundle.wants?.length ? bundle.wants.map((id) => hexToBytes(id)) : null,
     bundle.photos?.length ? bundle.photos : null,
+    bundle.seen ?? null,
   ]);
   const packed = deflateSync(inner, { level: 9 });
   const [kind, plain] = packed.length < inner.length ? [KIND_BUNDLE_COMPRESSED, packed] : [KIND_BUNDLE, inner];
@@ -147,11 +155,12 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
     }
     // Later versions may append further elements; this one reads the ones it knows.
     if (!Array.isArray(inner) || inner.length < 5) return malformed;
-    const [wires, focus, requestWire, summary, label, wants = null, photos = null] = inner as unknown[];
+    const [wires, focus, requestWire, summary, label, wants = null, photos = null, seen = null] = inner as unknown[];
     const isBytes = (value: unknown, length?: number): value is Uint8Array =>
       value instanceof Uint8Array && (length === undefined || value.length === length);
     if (wants !== null && !(Array.isArray(wants) && wants.every((w) => isBytes(w, 32)))) return malformed;
     if (photos !== null && !(Array.isArray(photos) && photos.every((p) => isBytes(p)))) return malformed;
+    if (seen !== null && !isBytes(seen)) return malformed;
     if (summary !== null && !(summary instanceof Uint8Array)) return malformed;
     if (label !== null && (typeof label !== 'string' || label.length === 0 || label.length > MAX_LABEL)) return malformed;
     const opened = openAll(wires);
@@ -175,6 +184,7 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
         ...(label ? { label } : {}),
         ...(wants ? { wants: (wants as Uint8Array[]).map((w) => bytesToHex(w)) } : {}),
         ...(photos ? { photos: photos as Uint8Array[] } : {}),
+        ...(seen ? { seen } : {}),
       },
       dropped: opened.dropped,
     };

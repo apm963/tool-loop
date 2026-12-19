@@ -1,6 +1,6 @@
 import type { PublicKey, ToolId } from '@toolloop/core';
-import { createSignal, Match, Show, Switch } from 'solid-js';
-import type { Incoming, Session } from '../session';
+import { createEffect, createSignal, Match, Show, Switch } from 'solid-js';
+import type { Incoming, Person, Session } from '../session';
 import { formatDate } from './format';
 import { Photo } from './Photo';
 import { Share } from './Share';
@@ -11,10 +11,19 @@ export function IncomingView(props: {
   incoming: Incoming;
   onDone(): void;
   onLend(tool: ToolId, to: PublicKey): void;
+  /** Go to the scanner, to read the code the other person's app shows next. */
+  onScan(): void;
 }) {
-  const [reply, setReply] = createSignal<{ message: Uint8Array; hint: string; fileName: string; handover?: boolean } | null>(
-    null,
-  );
+  const [reply, setReply] = createSignal<{
+    message: Uint8Array;
+    hint: string;
+    fileName: string;
+    handover?: boolean;
+    /** Whether the other person's app may show a code in return, and what to call scanning it. */
+    scanNext?: string;
+    /** Who this is for. If live sync shows they already have everything, the code is not needed. */
+    to?: Person;
+  } | null>(null);
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
 
@@ -80,8 +89,9 @@ export function IncomingView(props: {
                             const circle = await props.session.join(incoming().invite);
                             setReply({
                               message: props.session.syncMessage(circle),
-                              hint: `You're in. Now show this to ${incoming().from[0] ?? 'the person who invited you'}. Their app will show a code back with the circle's tools; scan that to finish.`,
+                              hint: `You're in. Now show this to ${incoming().from[0] ?? 'the person who invited you'}. Their app will then show a code with the circle's tools: scan it to finish.`,
                               fileName: 'toolloop-sync',
+                              scanNext: 'Scan their code',
                             });
                           })
                         }
@@ -141,7 +151,8 @@ export function IncomingView(props: {
                           setReply({
                             message,
                             handover: true,
-                            hint: `Accepted. Show this to ${incoming().from.name} to finish, so their app knows too. If you both have live sync on, it will reach them without it.`,
+                            to: incoming().from,
+                            hint: `Accepted. Show this to ${incoming().from.name} to finish, so their app knows too.`,
                             fileName: 'toolloop-accepted',
                           });
                         })
@@ -170,8 +181,9 @@ export function IncomingView(props: {
                           onClick={() =>
                             setReply({
                               message: reply(),
-                              hint: 'You and they have different records. Show them this to bring you both up to date; their app may show one back.',
+                              hint: 'You and they have different records. Show them this to bring you both up to date. If their app then shows a code, scan it; if it says “In sync”, you are done.',
                               fileName: 'toolloop-sync',
+                              scanNext: 'Scan their code',
                             })
                           }
                         >
@@ -249,10 +261,13 @@ export function IncomingView(props: {
                       <>
                         <Share
                           message={reply()}
-                          hint="Now show this back to them. It tells their app what you have, and carries anything they are missing."
+                          hint="Now show this back to them. Their app will then either say “In sync”, and you are both done, or show one more code for you to scan."
                           fileName="toolloop-sync"
                         />
                         <div class="actions">
+                          <button type="button" onClick={() => props.onScan()}>
+                            Scan their code
+                          </button>
                           <Done />
                         </div>
                       </>
@@ -270,17 +285,42 @@ export function IncomingView(props: {
         </>
       }
     >
-      {(r) => (
-        <>
-          <Share
-            message={r().message}
-            hint={r().hint}
-            fileName={r().fileName}
-            {...(r().handover ? { handover: true } : {})}
-          />
-          <div class="actions"><Done /></div>
-        </>
-      )}
+      {(r) => {
+        // Latches: once live sync has delivered it, later changes must not bring the code back.
+        const [delivered, setDelivered] = createSignal(false);
+        createEffect(() => {
+          const to = r().to;
+          if (to && props.session.caughtUp(to.publicKey)) setDelivered(true);
+        });
+        return (
+          <>
+            <Show
+              when={!delivered()}
+              fallback={
+                <>
+                  <p class="big">Done.</p>
+                  <p>{r().to?.name}'s app already has this over live sync. There is nothing to scan.</p>
+                </>
+              }
+            >
+              <Share
+                message={r().message}
+                hint={r().hint}
+                fileName={r().fileName}
+                {...(r().handover ? { handover: true } : {})}
+              />
+            </Show>
+            <div class="actions">
+              <Show when={r().scanNext && !delivered()}>
+                <button type="button" onClick={() => props.onScan()}>
+                  {r().scanNext}
+                </button>
+              </Show>
+              <Done />
+            </div>
+          </>
+        );
+      }}
     </Show>
   );
 }

@@ -83,7 +83,7 @@ describe('bundle', () => {
     // Build the sealed payload by hand, as a malicious member holding the key could.
     const circleBytes = hexToBytes(circle);
     const context = concatBytes(utf8ToBytes('toolloop/v1/bundle'), circleBytes);
-    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null, null, null, null, null, 'from the future']);
+    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null, null, null, null, null, null, 'from the future']);
     const bytes = encodeCanonical([1, 2, circleBytes, seal(key, inner, context)]);
     const decoded = decodeMessage(bytes, keyOf);
     if (!decoded.ok) throw new Error(decoded.reason);
@@ -112,6 +112,8 @@ describe('bundle', () => {
     const decoded = decodeMessage(encodeBundle(key, { events: [], wants, photos: [photo] }), keyOf);
     if (!decoded.ok || decoded.message.kind !== 'bundle') throw new Error('expected a bundle');
     expect(decoded.message.wants).toEqual(wants);
+    const answered = decodeMessage(encodeBundle(key, { events: [], seen: Uint8Array.of(1, 2, 3) }), keyOf);
+    expect(answered.ok && answered.message.kind === 'bundle' && answered.message.seen).toEqual(Uint8Array.of(1, 2, 3));
     expect(decoded.message.photos).toEqual([photo]);
 
     const plain = decodeMessage(encodeBundle(key, { events: [], wants: [], photos: [] }), keyOf);
@@ -123,7 +125,7 @@ describe('bundle', () => {
     const circleBytes = hexToBytes(circle);
     const context = concatBytes(utf8ToBytes('toolloop/v1/bundle'), circleBytes);
     const wrap = (inner: unknown[]) => encodeCanonical([1, 2, circleBytes, seal(key, encodeCanonical(inner), context)]);
-    for (const tail of [[[new Uint8Array(5)], null], ['x', null], [null, ['not bytes']], [null, 7]]) {
+    for (const tail of [[[new Uint8Array(5)], null], ['x', null], [null, ['not bytes']], [null, 7], [null, null, 'not bytes']]) {
       expect(decodeMessage(wrap([[], null, null, null, null, ...tail]), keyOf)).toEqual({ ok: false, reason: 'malformed' });
     }
     expect(decodeMessage(wrap([[], null, null, null]), keyOf)).toEqual({ ok: false, reason: 'malformed' });

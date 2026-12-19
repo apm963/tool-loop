@@ -82,6 +82,7 @@ describe('live sync', () => {
     const store = new MemoryStore();
     const session = await device('Alice', hub, { live: false, store });
     expect(session.live()).toEqual({ available: true, enabled: false });
+    expect(session.caughtUp(session.profile()!.publicKey)).toBe(false);
     await session.createCircle('Elm');
     expect(session.circles()[0]?.online).toBeNull();
     expect(hub.sent).toBe(0);
@@ -140,8 +141,15 @@ describe('live sync', () => {
     await eventually(() => expect(bob.waiting()).toMatchObject([{ tool: { name: 'Drill' }, from: { name: 'Alice' } }]));
     expect(alice.waiting()).toEqual([]);
 
+    // Alice can tell the offer has reached Bob, so her app need not show a code for it.
+    await eventually(() => expect(alice.caughtUp(bob.profile()!.publicKey)).toBe(true));
+
     await bob.accept(drill, bob.waiting()[0]!.offer.id);
+    // Having just recorded something new, Bob is ahead of Alice until she has it...
+    expect(bob.caughtUp(alice.profile()!.publicKey)).toBe(false);
     await eventually(() => expect(alice.tool(drill)).toMatchObject({ status: 'onLoan' }));
+    // ...and then he can tell that she does.
+    await eventually(() => expect(bob.caughtUp(alice.profile()!.publicKey)).toBe(true));
     expect(bob.waiting()).toEqual([]);
     expect(bob.borrowed().map((t) => t.name)).toEqual(['Drill']);
   });
@@ -207,7 +215,7 @@ describe('live sync', () => {
     });
   });
 
-  it('ignores rubbish from a peer and soon stops answering one that never catches up', async () => {
+  it('ignores rubbish from a peer and limits how often it will reply to one', async () => {
     const hub = new Hub();
     const alice = await device('Alice', hub);
     const circle = await alice.createCircle('Elm');
@@ -231,10 +239,9 @@ describe('live sync', () => {
     const stale = bob.syncMessage(circle); // Bob is behind, so each of these invites a reply
     for (let i = 0; i < 100; i++) room.send(stale);
     await new Promise((r) => setTimeout(r, 600));
-    // Alice greets, announces what she learned, and answers the same stale summary only
-    // twice before concluding that answering is not helping. The per-minute cap is the backstop.
-    expect(replies.length).toBeGreaterThan(1);
-    expect(replies.length).toBeLessThanOrEqual(5);
+    // At most 30 replies in a minute, plus Alice's greeting and one announcement of what she learned.
+    expect(replies.length).toBeLessThanOrEqual(32);
+    expect(replies.length).toBeGreaterThan(5);
     expect(alice.tools().map((t) => t.name)).toEqual(['Drill']);
   });
 

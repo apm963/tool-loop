@@ -1,4 +1,4 @@
-import type { PublicKey, ToolId } from '@toolloop/core';
+import type { EventId, PublicKey, ToolId } from '@toolloop/core';
 import { createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { Session } from '../session';
 import { describeEntry, endOfDay, formatDate, whereabouts } from '../ui/format';
@@ -6,9 +6,20 @@ import { Photo } from '../ui/Photo';
 import { Share } from '../ui/Share';
 import { ToolForm } from './ToolForm';
 
-type Mode = { name: 'view' } | { name: 'edit' } | { name: 'hand-over' } | { name: 'share'; message: Uint8Array; to: string };
+type Mode =
+  | { name: 'view' }
+  | { name: 'edit' }
+  | { name: 'hand-over' }
+  | { name: 'share'; message: Uint8Array; to: string; toKey: PublicKey; offer: EventId | null };
 
-export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: PublicKey; onBack(): void; onRequest(tool: ToolId): void }) {
+export function ToolDetail(props: {
+  session: Session;
+  tool: ToolId;
+  lendTo?: PublicKey;
+  onBack(): void;
+  onRequest(tool: ToolId): void;
+  onScan(): void;
+}) {
   const [mode, setMode] = createSignal<Mode>(props.lendTo ? { name: 'hand-over' } : { name: 'view' });
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
@@ -52,7 +63,9 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
         ...(dueAt === undefined ? {} : { due: dueAt }),
         ...(mine() && allowReshare() ? { allowReshare: true } : {}),
       });
-      setMode({ name: 'share', message, to: receiver.person.name });
+      // The offer just made is the one open offer from us to them.
+      const offer = tool()?.current?.pendingOffers.find((o) => o.from === me() && o.to === receiver.person.publicKey);
+      setMode({ name: 'share', message, to: receiver.person.name, toKey: receiver.person.publicKey, offer: offer?.id ?? null });
     });
   };
 
@@ -150,22 +163,52 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
           </Match>
 
           <Match when={mode().name === 'share' && (mode() as Extract<Mode, { name: 'share' }>)}>
-            {(share) => (
-              <>
-                <h1>Hand over {view().name}</h1>
-                <Share
-                  message={share().message}
-                  hint={`Ask ${share().to} to scan this. Nothing is recorded until they accept and you scan their confirmation.`}
-                  fileName="toolloop-handover"
-                  handover
-                />
-                <div class="actions">
-                  <button type="button" class="primary" onClick={() => setMode({ name: 'view' })}>
-                    Done
-                  </button>
-                </div>
-              </>
-            )}
+            {(share) => {
+              // With live sync on, the other device may get the offer, and send back the
+              // acceptance, without any code being scanned. The screen follows what happened.
+              const stillOpen = () => view().current?.pendingOffers.some((o) => o.id === share().offer) ?? false;
+              const accepted = () => !stillOpen() && view().current?.holder === share().toKey;
+              const delivered = () => stillOpen() && props.session.caughtUp(share().toKey);
+              return (
+                <>
+                  <h1>Hand over {view().name}</h1>
+                  <Switch>
+                    <Match when={accepted()}>
+                      <p class="big">Done.</p>
+                      <p>
+                        {share().to} accepted, and it reached this device over live sync. {view().name} is now recorded
+                        as with {share().to}. There is nothing to scan.
+                      </p>
+                    </Match>
+                    <Match when={delivered()}>
+                      <p class="big">Sent to {share().to}.</p>
+                      <p>
+                        Their app already has this offer over live sync, under “Waiting for you”. When they accept, this
+                        screen will update by itself. There is nothing to scan.
+                      </p>
+                    </Match>
+                    <Match when={true}>
+                      <Share
+                        message={share().message}
+                        hint={`Ask ${share().to} to scan this. Nothing is recorded until they accept. Their app will then show a code: scan it to finish.`}
+                        fileName="toolloop-handover"
+                        handover
+                      />
+                    </Match>
+                  </Switch>
+                  <div class="actions">
+                    <Show when={!accepted() && !delivered()}>
+                      <button type="button" onClick={() => props.onScan()}>
+                        Scan their confirmation
+                      </button>
+                    </Show>
+                    <button type="button" class="primary" onClick={() => setMode({ name: 'view' })}>
+                      Done
+                    </button>
+                  </div>
+                </>
+              );
+            }}
           </Match>
 
           <Match when={true}>
@@ -282,6 +325,8 @@ export function ToolDetail(props: { session: Session; tool: ToolId; lendTo?: Pub
                             name: 'share',
                             message: props.session.offerMessage(props.tool, offer.id),
                             to: props.session.person(offer.to).name,
+                            toKey: offer.to,
+                            offer: offer.id,
                           });
                         })
                       }

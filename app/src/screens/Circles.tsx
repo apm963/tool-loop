@@ -57,11 +57,22 @@ export function Circles(props: { session: Session; onScan(): void }) {
               sharing()!.kind === 'photos'
                 ? 'Photos are too big for codes, so send this as a file to another member. They open it from their Scan screen. With live sync on at both ends, photos arrive without this.'
                 : sharing()!.kind === 'invite'
-                ? 'Anyone who gets this can join the circle and see what its members share, so send it only to the person you mean. After they join, scan the code their app shows.'
-                : 'Have another member scan this. It tells their app what you already have; it will show a code back with anything you are missing, and you may be asked to do the same once more.'
+                ? 'Anyone who gets this can join the circle and see what its members share, so send it only to the person you mean. After they join, their app shows a code: scan it.'
+                : 'Have another member scan this. Their app will then either say “In sync”, and you are both done, or show a code for you to scan.'
             }
           />
           <div class="actions">
+            <Show when={sharing()!.kind !== 'photos'}>
+              <button
+                type="button"
+                onClick={() => {
+                  setSharing(null);
+                  props.onScan();
+                }}
+              >
+                Scan their code
+              </button>
+            </Show>
             <button type="button" class="primary" onClick={() => setSharing(null)}>
               Done
             </button>

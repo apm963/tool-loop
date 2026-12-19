@@ -1025,23 +1025,48 @@ describe('sync always comes to an end', () => {
     expect(await sync(bob, alice, circle)).toBe(1);
   });
 
+  /** What a peer would send if it had seen Alice's side and still held to its own, unchanging, view. */
+  const stubbornReply = (alice: Session, circle: CircleId, reply: Uint8Array) => {
+    const key = keyOf(alice, circle);
+    const decoded = decodeMessage(reply, () => key);
+    if (!decoded.ok || decoded.message.kind !== 'bundle' || !decoded.message.summary) throw new Error('expected a reply');
+    return encodeBundle(key, { events: [], summary: new Uint8Array(8).fill(7), seen: decoded.message.summary });
+  };
+
   it('stops answering a device it cannot converge with, instead of going round forever', async () => {
     const alice = await device('Alice');
     await alice.addTool({ name: 'Drill' });
     const circle = await alice.createCircle('Elm');
-    // A peer whose idea of what the circle holds never changes, whatever it is sent.
-    const stubborn = encodeBundle(keyOf(alice, circle), { events: [], summary: new Uint8Array(8).fill(7) });
+    const opening = encodeBundle(keyOf(alice, circle), { events: [], summary: new Uint8Array(8).fill(7) });
 
-    const first = expectKind(await alice.receive(stubborn), 'synced');
-    const second = expectKind(await alice.receive(stubborn), 'synced');
+    const first = expectKind(await alice.receive(opening), 'synced');
     expect(first).toMatchObject({ stalled: false });
-    expect(first.reply && second.reply).toBeTruthy();
-    const third = expectKind(await alice.receive(stubborn), 'synced');
-    expect(third).toMatchObject({ reply: null, stalled: true });
+    // The peer has now seen everything Alice has, and comes back exactly as it was.
+    const again = stubbornReply(alice, circle, first.reply!);
+    expect(expectKind(await alice.receive(again), 'synced')).toMatchObject({ stalled: false });
+    expect(expectKind(await alice.receive(again), 'synced')).toMatchObject({ reply: null, stalled: true });
 
     // Once Alice has something new to say, she tries again.
     await alice.addTool({ name: 'Saw' });
-    expect(expectKind(await alice.receive(stubborn), 'synced')).toMatchObject({ stalled: false });
+    expect(expectKind(await alice.receive(opening), 'synced')).toMatchObject({ stalled: false });
+  });
+
+  it('keeps answering for as long as its replies are going unscanned', async () => {
+    const alice = await device('Alice');
+    const bob = await device('Bob');
+    await alice.addTool({ name: 'Drill' });
+    const circle = await alice.createCircle('Elm');
+    await bob.join(expectKind(await bob.receive(alice.inviteMessage(circle)), 'invite').invite);
+    // Bob shows Alice his code again and again without ever scanning what she shows back.
+    for (let i = 0; i < 6; i++) {
+      const result = expectKind(await alice.receive(bob.syncMessage(circle)), 'synced');
+      expect(result.stalled).toBe(false);
+      expect(result.reply).not.toBeNull();
+    }
+    // When he finally does, it works.
+    const reply = expectKind(await alice.receive(bob.syncMessage(circle)), 'synced').reply!;
+    expect(expectKind(await bob.receive(reply), 'synced')).toMatchObject({ reply: null, stalled: false });
+    expect(bob.catalog()[0]?.tools[0]?.name).toBe('Drill');
   });
 
   it('does not count an ordinary, successful sync as stalled', async () => {

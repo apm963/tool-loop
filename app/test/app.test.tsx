@@ -2,7 +2,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { decodeMessage, encodeBundle, encodeCanonical, identityFromSecret, openEvent } from '@toolloop/core';
 import { MemoryStore } from '@toolloop/storage';
-import { toLink } from '@toolloop/transport';
+import { toLink, type JoinLive, type LiveHandlers } from '@toolloop/transport';
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
@@ -14,6 +14,28 @@ vi.mock('../src/ui/thumbnail', () => ({
   renderThumbnail: async () => Uint8Array.from({ length: 300 }, (_, i) => [0xff, 0xd8, 0xff][i] ?? i & 0xff),
 }));
 HTMLCanvasElement.prototype.getContext = (() => ({ fillRect() {}, drawImage() {} })) as never;
+
+/** A stand-in network for live sync: everyone who joins a room can message the others in it. */
+function liveNetwork(): JoinLive {
+  const rooms = new Map<string, Map<string, LiveHandlers>>();
+  let next = 1;
+  return async ({ roomId }, handlers) => {
+    const id = `peer${next++}`;
+    const room = rooms.get(roomId) ?? new Map<string, LiveHandlers>();
+    rooms.set(roomId, room);
+    for (const [other, theirs] of room) {
+      queueMicrotask(() => theirs.onPeerJoin(id));
+      queueMicrotask(() => handlers.onPeerJoin(other));
+    }
+    room.set(id, handlers);
+    return {
+      send: (message, to) => {
+        for (const [other, theirs] of room) if (other !== id && (!to || to === other)) setTimeout(() => theirs.onMessage(message, id), 0);
+      },
+      leave: () => void room.delete(id),
+    };
+  };
+}
 
 let restarts = 0;
 const deps = {
@@ -27,17 +49,17 @@ const deps = {
 let dispose: (() => void) | undefined;
 
 /** Renders the app against a store, as a launch (or relaunch) of the PWA would. */
-async function mount(store = new MemoryStore(), initialMessage?: Uint8Array) {
+async function mount(store = new MemoryStore(), initialMessage?: Uint8Array, joinLive?: JoinLive) {
   dispose?.();
   document.body.innerHTML = '';
-  const session = await openSession(store, deps);
+  const session = await openSession(store, { ...deps, ...(joinLive ? { joinLive } : {}) });
   dispose = render(() => <App session={session} {...(initialMessage ? { initialMessage } : {})} />, document.body);
   return { store, session };
 }
 
 /** A second device that exists only as a session, standing in for a friend's phone. */
-async function friend(name: string): Promise<Session> {
-  const session = await openSession(new MemoryStore(), deps);
+async function friend(name: string, joinLive?: JoinLive): Promise<Session> {
+  const session = await openSession(new MemoryStore(), { ...deps, ...(joinLive ? { joinLive } : {}) });
   await session.createIdentity(name);
   return session;
 }
@@ -238,6 +260,9 @@ describe('circles and lending', () => {
     submit();
     await seen('Ask Alice to scan this');
     expect(document.querySelector('.qr svg')).toBeTruthy();
+    // The next step is to read Alice's confirmation, and there is a button straight to it.
+    button('Scan their confirmation').click();
+    await seen('paste a link');
   });
 
   it('turns a borrow request into a pre-filled loan', async () => {
@@ -627,17 +652,62 @@ describe('circles and lending', () => {
     const circle = await me.createCircle('Elm Street');
     const invite = decodeMessage(me.inviteMessage(circle), () => undefined);
     if (!invite.ok || invite.message.kind !== 'invite') throw new Error('expected invite');
-    const stubborn = encodeBundle(invite.message.key, { events: [], summary: new Uint8Array(8).fill(7) });
+    const key = invite.message.key;
+    const opening = encodeBundle(key, { events: [], summary: new Uint8Array(8).fill(7) });
+    // What the other app would send back after seeing ours, if nothing we sent changed its mind.
+    const first = await me.receive(opening);
+    if (first.kind !== 'synced' || !first.reply) throw new Error('expected a reply');
+    const ours = decodeMessage(first.reply, () => key);
+    if (!ours.ok || ours.message.kind !== 'bundle') throw new Error('expected a bundle');
+    const stubborn = encodeBundle(key, { events: [], summary: new Uint8Array(8).fill(7), seen: ours.message.summary! });
 
     await pasteLink(stubborn);
     await seen('Nearly synced');
-    button('Done').click();
-    await pasteLink(stubborn);
-    await seen('Nearly synced');
-    button('Done').click();
+    // The screen that asks for a code back offers the way to scan it.
+    button('Scan their code').click();
+    await seen('paste a link');
     await pasteLink(stubborn);
     await seen('Done syncing with “Elm Street”');
     expect(text()).toContain('nothing more to scan');
+    expect(document.querySelector('.qr')).toBeNull();
+  });
+
+  it('drops the code from a handover once live sync has done its job', async () => {
+    const network = liveNetwork();
+    const bob = await friend('Bob', network);
+    await bob.setLive(true);
+    const { session: me } = await mount(new MemoryStore(), undefined, network);
+    await onboard('Alice');
+    await me.setLive(true);
+    await me.addTool({ name: 'Ladder' });
+    const circle = await me.createCircle('Elm Street');
+    const invite = await bob.receive(me.inviteMessage(circle));
+    if (invite.kind !== 'invite') throw new Error('expected invite');
+    await bob.join(invite.invite);
+    await vi.waitFor(() => expect(me.recipients(me.tools()[0]!)).toHaveLength(1));
+
+    // Giving: the code gives way to "sent" once Bob's app has the offer, then to "done" when he accepts.
+    button('Ladder').click();
+    button('Lend this').click();
+    submit();
+    await seen('Sent to Bob');
+    expect(document.querySelector('.qr')).toBeNull();
+    expect(text()).toContain('nothing to scan');
+    await vi.waitFor(() => expect(bob.waiting()).toHaveLength(1));
+    await bob.accept(bob.waiting()[0]!.toolId, bob.waiting()[0]!.offer.id);
+    await seen('Bob accepted');
+    expect(document.querySelector('.qr')).toBeNull();
+    button('Done').click();
+    await seen('With Bob');
+
+    // Receiving: after accepting Bob's return, there is no code to show him either.
+    await bob.offer(me.tools()[0]!.tool, me.profile()!.publicKey);
+    button('My tools').click();
+    await seen('Waiting for you');
+    button('Ladder').click();
+    await seen('Bob is handing you');
+    button('Accept').click();
+    await seen("Bob's app already has this over live sync");
     expect(document.querySelector('.qr')).toBeNull();
   });
 

@@ -292,7 +292,20 @@ Verified in desktop Chrome with HEIC files made by macOS, including one at 12 me
 Adam hit a loop: two phones each showing "Nearly synced" and a code for the other to scan, indefinitely. I could not reproduce it between two copies of the current version, in several realistic setups, so the cause is not confirmed. Two changes came out of looking:
 
 - **A real asymmetry, fixed.** On arrival, a name or join was refused if the device already held one of the same or higher revision. The log, though, breaks ties by event ID. So two devices holding different, equally-ranked names for the same person would each refuse the other's and never agree. Arrival now uses exactly the log's rule.
-- **A guard, whatever the cause.** A device now answers the same state of affairs (their summary and its own both unchanged) at most twice, then stops and says so: there is nothing more to scan, and updating both apps is the likely remedy. Twice, not once, because a reply can go unscanned or be lost. The count resets as soon as the device learns or records anything new. This also stops two live-synced devices from chattering at the rate limit forever.
+- **A guard, whatever the cause.** Replies now say which of the other device's summaries they answer. A device stops, and says there is nothing more to scan, only when all of these hold: the other device has shown it has seen this one's current state, it brought nothing new, and this exact situation has already been answered twice. A reply that simply went unscanned fails the first test, so it is offered again for as long as it takes. A first version of the guard lacked that test and broke live sync over a lossy connection, which a test caught before it was deployed. The guard applies only to codes passed by hand; live sync keeps its per-minute cap instead, because dropped messages there look the same as a peer that will not budge.
 
 The most likely cause of the original loop is two different versions of the app, since what a circle covers changed in decision 45 and a stale copy would count records differently. That is a guess.
+
+## 49. Screens that expect a code back say so, and offer the scanner (2026-12-18)
+
+Adam found the back-and-forth of codes hard to follow. Every screen that shows a code and expects one in return now has a button straight to the scanner ("Scan their code", "Scan their confirmation"), and the text says what the other app will do next, including that "In sync" means stop.
+
+## 50. With live sync, a handover screen follows events instead of showing a code (2026-12-18)
+
+Live sync greetings name their sender, so a device can tell when a particular person holds exactly what it holds (`caughtUp`). Handover screens use that:
+
+- the giver's screen replaces the code with "Sent" once the receiver's device has the offer, and with "Done" once the acceptance has come back;
+- the receiver's screen, after accepting, replaces the code with "Done" once the giver's device has the acceptance.
+
+The sender's name in a greeting is not authenticated beyond the circle key, so a member could make another member's screen dismiss a code early. Nothing is recorded or lost by that; the code can be shown again from the tool's page.
 

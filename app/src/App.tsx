@@ -102,6 +102,7 @@ export function App(props: { session: Session; initialMessage?: Uint8Array }) {
                     {...(r.lendTo ? { lendTo: r.lendTo } : {})}
                     onBack={() => go(r.from)}
                     onRequest={(tool) => setRoute({ name: 'request', tool })}
+                    onScan={() => go('scan')}
                   />
                 )}
               </Match>
@@ -115,6 +116,7 @@ export function App(props: { session: Session; initialMessage?: Uint8Array }) {
                     incoming={r.incoming}
                     onDone={() => go('tools')}
                     onLend={(tool, lendTo) => setRoute({ name: 'tool', tool, lendTo, from: 'tools' })}
+                    onScan={() => go('scan')}
                   />
                 )}
               </Match>

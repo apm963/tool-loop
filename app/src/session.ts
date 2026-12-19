@@ -119,9 +119,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_PHOTO_WANTS = 50;
 const MAX_PHOTO_REPLY_BYTES = 2 * 1024 * 1024;
 /**
- * How many times to answer the very same state of affairs (their summary and
- * ours both unchanged) before concluding that answering is not helping. More
- * than once, because a reply can simply get lost or go unscanned.
+ * How many times to answer the very same situation, once the other device has
+ * shown it has seen our side of it, before concluding that answering is not
+ * helping.
  */
 const MAX_IDENTICAL_REPLIES = 2;
 export const MAX_REMINDER_DAYS = 365;
@@ -196,6 +196,12 @@ export interface Session {
    * `isReturn` separates giving it back from lending it (on) to someone new.
    */
   recipients(tool: ToolView): Recipient[];
+  /**
+   * True when live sync has shown that this person's device holds everything
+   * this one does, right now. Anything just recorded here has reached them, so
+   * there is no need to show them a code for it.
+   */
+  caughtUp(person: PublicKey): boolean;
   /** True if this user accepted a handover that the tool's records turned out not to support. */
   mismatched(tool: ToolView): boolean;
   /** The spelling to show for a category, however it was typed. */
@@ -302,6 +308,8 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     }
   }
   const [online, setOnline] = createSignal<ReadonlyMap<CircleId, number>>(new Map());
+  /** For each person heard from over live sync: the state of this device they were last level with. */
+  const [caughtUpAt, setCaughtUpAt] = createSignal<ReadonlyMap<PublicKey, number>>(new Map());
   let live: LiveSync | undefined;
 
   const changed = () => {
@@ -488,6 +496,8 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
         .map((p) => ({ person: person(p), isReturn: back.has(p) }))
         .sort((a, b) => Number(b.isReturn) - Number(a.isReturn) || byName(a.person, b.person));
     },
+
+    caughtUp: (who) => caughtUpAt().get(who) === version(),
 
     mismatched(tool) {
       const me = identity?.publicKey;
@@ -762,21 +772,35 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     // If they said what they hold, work out whether either of us is behind.
     const key = requireCircle(message.circle).key;
     let behind = message.summary ? syncReply(log, message.circle, message.summary) : null;
-    // Two devices should always converge. If they are not (most likely because one
-    // runs a version of the app that keeps or counts records differently), stop
-    // rather than have their owners pass codes back and forth forever.
+    if (ctx.live && message.summary && !behind) {
+      // A live peer holds exactly what we hold. Their greeting says who they are, so note
+      // that this person is up to date with us: screens waiting to hand them a code can stop.
+      const now = version();
+      const senders = message.events.flatMap((e) => (e.event.type === 'circle.joined' ? [e.event.author] : []));
+      if (senders.length > 0) setCaughtUpAt((previous) => senders.reduce((map, who) => map.set(who, now), new Map(previous)));
+    }
+    // Two devices should always converge. If these two are not (most likely because one
+    // runs a version of the app that counts records differently), stop rather than have
+    // their owners pass codes back and forth forever. The evidence needed: they have seen
+    // what we hold now (`seen`), they brought us nothing new, and we have already answered
+    // this exact situation. A reply that merely went unscanned or got lost fails the first
+    // test, so it is answered again as many times as it takes.
     let stalled = false;
     if (behind && message.summary) {
       const state = `${message.circle}:${bytesToHex(message.summary)}:${bytesToHex(behind.summary)}`;
       const answered = repliesGiven.get(state) ?? 0;
-      if (answered >= MAX_IDENTICAL_REPLIES) {
+      const theyHaveSeenUs = message.seen !== undefined && bytesToHex(message.seen) === bytesToHex(behind.summary);
+      // Only for codes passed by hand. A live connection drops messages, which can look the
+      // same as a peer that will not budge, and it has its own limit on replies per minute.
+      if (!ctx.live && theyHaveSeenUs && fresh.length === 0 && answered >= MAX_IDENTICAL_REPLIES) {
         behind = null;
         stalled = true;
       } else {
         repliesGiven.set(state, answered + 1);
       }
     }
-    const reply = behind && encodeBundle(key, behind);
+    const answer = behind && message.summary ? { ...behind, seen: message.summary } : null;
+    const reply = answer && encodeBundle(key, answer);
 
     // Photos can ride along with any bundle. Keep those a known tool refers to; ignore the rest.
     const photosKept = await keepPhotos(message.photos ?? []);
@@ -785,8 +809,8 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       const photos = await loadPhotos(message.wants ?? [], MAX_PHOTO_REPLY_BYTES);
       if (behind || photos.length > 0) {
         ctx.reply = encodeBundle(key, {
-          events: behind?.events ?? [],
-          ...(behind ? { summary: behind.summary } : {}),
+          events: answer?.events ?? [],
+          ...(answer ? { summary: answer.summary, seen: answer.seen } : {}),
           wants: photosWanted(message.circle),
           photos,
         });
