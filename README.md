@@ -1,0 +1,92 @@
+# ToolLoop
+
+Keep track of who has borrowed whose tools, among friends. No accounts, no servers, no ads, no tracking.
+
+## Just want to use it?
+
+**Open [toolloop.mazzy.xyz](https://toolloop.mazzy.xyz) on your phone.** That is the official, always-current copy of this code. There is nothing to sign up for.
+
+1. Open the link and add it to your home screen (Share → Add to Home Screen on iPhone; the install prompt on Android). It then works offline, like an app.
+2. Enter a name. ToolLoop creates your identity on your device.
+3. Add your tools, create a circle, and invite a friend by showing them a QR code or sending a link.
+4. **Make a backup** under "You". Your identity exists only on your device. Nobody can recover it for you, because nobody else ever has it.
+
+## What it does
+
+- **Inventory.** List the tools you own, with notes, and mark any as "not lending right now" or retired.
+- **Circles.** A circle is a group of friends who can see each other's tools and who has what.
+- **Lending and returning.** The giver shows a QR code, the receiver scans and accepts, and the giver scans the confirmation. Both sides sign, so nobody can claim you borrowed something you did not. It also works remotely, by link or file.
+- **Lending on.** An owner can allow a borrower to lend a tool further, and still see where it ended up.
+- **Due dates, history and activity.** Overdue loans are flagged. Every tool has a history of where it has been.
+- **Borrow requests.** Ask an owner for a tool from the catalog; it opens on their side as a ready-to-send loan.
+- **Backup and moving phones.** An encrypted backup file restores everything on a new device.
+- **Live sync (optional, off by default).** Members who are online at the same time stay in step automatically.
+
+## How it works
+
+There is no backend. The site is a set of static files; after the first load, the app runs entirely on your device.
+
+- **Your identity is a key pair** generated on your device. The public half is your ID.
+- **Everything that happens is a signed event** (a tool was created, offered, accepted, reclaimed). Each tool's events form a chain in which every event refers to the one before it, so history cannot be quietly rewritten. Who holds what is worked out from the events, never stored separately.
+- **A loan needs two signatures:** the giver's offer and the receiver's acceptance.
+- **If two devices record conflicting things** (say, the same tool handed to two people), both versions are kept and shown to the owner as a dispute. Nothing is resolved silently.
+- **A circle shares a secret key.** Everything members exchange is encrypted with it, whether it travels by QR code, link, file or live connection.
+- **Devices sync by comparing notes.** Whenever two devices exchange anything, they can work out what the other is missing and send just that.
+
+No blockchain, tokens or wallets are involved: only signatures and hashes.
+
+[`DECISIONS.md`](DECISIONS.md) records each design choice and the reason for it. [`ROADMAP.md`](ROADMAP.md) shows what is built and what is not.
+
+## What to know before relying on it
+
+- **This is young software and has not had a security audit.** It uses established cryptography libraries that have been independently audited (though not at the exact versions pinned here) and no home-made primitives. The design built on top of them has only been reviewed by its author.
+- **Lose your device without a backup and your identity is gone.** Your friends still hold the shared records, but nothing can prove you are you.
+- **An invite is a secret.** Anyone who sees it can join that circle. Members cannot be removed; the remedy is a new circle.
+- **Circle members see your whole inventory,** apart from tools you retire, and who has borrowed what.
+- **Live sync, if you turn it on,** reveals your internet address to a handful of public relay servers and to your circle members' devices. They cannot read what you share.
+- **Tested so far in desktop Chrome.** Phones, Safari and Firefox are the next thing to check; see the roadmap.
+
+## Development
+
+Requires Node.js 22 or newer.
+
+```sh
+git clone git@github.com:apm963/tool-loop.git
+cd tool-loop
+npm install
+npm run dev        # the app, with hot reload
+```
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Start the app locally |
+| `npm test` | Run every package's tests |
+| `npm run typecheck` | Type-check every package |
+| `npm run coverage` | Tests with coverage thresholds |
+| `npm run build` | Production build into `app/dist` |
+| `npm run preview` | Serve the production build (the only mode with the service worker and strict security policy) |
+
+### Layout
+
+| Folder | Contents |
+|---|---|
+| [`core/`](core) | Identity, events, signing, validation, the state reducer, encryption, sync. Pure TypeScript with no browser APIs, so it can run anywhere. |
+| [`storage/`](storage) | IndexedDB persistence behind an interface, and encrypted backup files. |
+| [`transport/`](transport) | Ways to move a message between devices: QR codes, links, files and live connections. |
+| [`app/`](app) | The SolidJS user interface, built as an installable PWA. |
+| [`infra/`](infra) | The AWS template and deploy script behind toolloop.mazzy.xyz. |
+
+Built with TypeScript, SolidJS, Vite and Vitest. Cryptography is from the [noble](https://paulmillr.com/noble/) libraries.
+
+## Hosting your own copy
+
+The build is plain static files and runs from any HTTPS host. Two things to know:
+
+- **Identities belong to the address they were created at.** Browsers keep each site's data separate, so someone who set up at toolloop.mazzy.xyz will not find their identity at your address, and links made by one copy open that copy. Friends who want to share tools need to use the same one.
+- **HTTPS is required** for the camera, offline support and installation.
+
+`infra/hosting.yaml` is a CloudFormation template for a private S3 bucket behind CloudFront, and `infra/deploy.sh` publishes to it. Neither is needed for other hosts.
+
+## Contributing
+
+Issues and pull requests are welcome. For anything that changes how events are signed, validated or synced, please open an issue first: those rules have to stay identical on every device, and `DECISIONS.md` explains why they are the way they are.
