@@ -97,4 +97,6 @@ Issues and pull requests are welcome, and are accepted under the same licence as
 
 [0BSD](LICENSE). Use it, change it, sell it, fold it into something else: no permission needed and no credit required.
 
+One exception among the things the app loads: the decoder for iPhone HEIC photos, [heic-to](https://github.com/hoppergee/heic-to) (built on [libheif](https://github.com/strukturag/libheif)), is licensed under the LGPL-3.0. It is used unmodified and shipped as a separate file that is only fetched when someone picks a HEIC photo. The 0BSD terms cover this project's own code, not that file.
+
 You don't owe this project anything, not even a mention. If you improve it, though, please consider sending the change back here so everyone benefits. If now is not the time, later is fine too.

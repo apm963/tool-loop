@@ -10,9 +10,54 @@ const TARGET_BYTES = 40_000;
  * Decodes a photo the user picked. The result is upright: the camera's
  * rotation hint is applied to the pixels here, so nothing depends on metadata
  * after this point.
+ *
+ * Three attempts, because no single route opens everything everywhere:
+ *
+ * 1. The browser's own decoder, which covers JPEG, PNG and WebP on all
+ *    browsers, and HEIC on Safari.
+ * 2. An <img> element, for browsers whose direct decoder is fussier than
+ *    their image element.
+ * 3. A HEIC decoder in JavaScript, for iPhone photos opened in browsers that
+ *    cannot read HEIC themselves (Chrome, Firefox). It is several megabytes,
+ *    so it is downloaded only when a file actually needs it.
  */
 export async function loadImage(file: Blob): Promise<ImageBitmap> {
-  return createImageBitmap(file, { imageOrientation: 'from-image' });
+  try {
+    return await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    // Fall through to the next attempt.
+  }
+  try {
+    return await viaImageElement(file);
+  } catch {
+    // Fall through to the next attempt.
+  }
+  if (await looksLikeHeic(file)) {
+    // The build of the library that runs under a strict Content-Security-Policy: no eval, no WebAssembly.
+    const { heicTo } = await import('heic-to/csp');
+    const jpeg = await heicTo({ blob: file, type: 'image/jpeg', quality: 0.92 });
+    return createImageBitmap(jpeg, { imageOrientation: 'from-image' });
+  }
+  throw new Error('unsupported image');
+}
+
+async function viaImageElement(file: Blob): Promise<ImageBitmap> {
+  const url = URL.createObjectURL(file);
+  try {
+    const element = new Image();
+    element.src = url;
+    await element.decode();
+    return await createImageBitmap(element);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** HEIC and HEIF files announce themselves with an `ftyp` box naming one of these brands. */
+async function looksLikeHeic(file: Blob): Promise<boolean> {
+  const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const text = String.fromCharCode(...head);
+  return text.slice(4, 8) === 'ftyp' && /^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1)$/.test(text.slice(8, 12));
 }
 
 /**

@@ -16,7 +16,10 @@ const CSP = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   `connect-src 'self' ${LIVE_RELAYS.join(' ')}`,
-  "worker-src 'self'",
+  // blob: is for the HEIC photo decoder, which runs itself in a worker built from
+  // its own source. Starting a worker already takes running script, and the worker
+  // inherits this policy, so this opens nothing to someone who can only inject markup.
+  "worker-src 'self' blob:",
   "manifest-src 'self'",
   "object-src 'none'",
   "base-uri 'none'",

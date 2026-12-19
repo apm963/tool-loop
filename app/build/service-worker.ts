@@ -10,6 +10,8 @@ import type { Plugin } from 'vite';
  * Hand-written instead of using Workbox: the whole policy is "cache these
  * files, serve them, replace them all when any of them changes".
  */
+const MAX_PRECACHED_CHUNK_BYTES = 1024 * 1024;
+
 export function serviceWorker(): Plugin {
   let publicDir = '';
   return {
@@ -23,6 +25,9 @@ export function serviceWorker(): Plugin {
       const hash = createHash('sha256');
       const files = ['./'];
       for (const [name, item] of Object.entries(bundle).sort(([a], [b]) => a.localeCompare(b))) {
+        // Very large chunks are optional extras loaded on demand (the HEIC photo decoder).
+        // Fetching them for everyone at install would cost megabytes most people never use.
+        if (item.type === 'chunk' && item.code.length > MAX_PRECACHED_CHUNK_BYTES) continue;
         files.push(name);
         hash.update(name).update(item.type === 'chunk' ? item.code : item.source);
       }

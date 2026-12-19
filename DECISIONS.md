@@ -275,3 +275,15 @@ Builds on decision 10. A tool has at most one photo: a 256-pixel square, WebP wh
 
 No server stores images. Since the licence allows it, anyone wanting hosted images is free to build that on top.
 
+## 47. HEIC photos are decoded in the browser, on demand (2026-12-18)
+
+iPhones save photos as HEIC, which Chrome and Firefox cannot open. The photo loader (`app/src/ui/thumbnail.ts`) tries the browser's decoder, then an `<img>` element, and finally, for files that identify themselves as HEIC, the `heic-to` library (1.6.7, a JavaScript build of libheif). The result goes through the same crop and redraw as any other photo.
+
+Three consequences:
+
+- **Size.** The decoder is 3.2 MB (about 800 kB compressed). It is a separate file fetched only when a HEIC file is actually picked, and it is left out of the offline cache, so decoding a HEIC photo needs a connection the first time.
+- **Security policy.** The library runs its decoder in a worker created from its own source text, which the policy `worker-src 'self'` blocked. The policy is now `worker-src 'self' blob:`. Creating a worker already requires running script on the page, and such a worker inherits the page's policy, so this gives nothing to someone who can only inject markup. The library's "csp" build is used: no `eval`, no WebAssembly.
+- **Licence.** `heic-to` and the libheif inside it are LGPL-3.0, unlike everything else the app ships (MIT or similar) and unlike the app itself (0BSD). It is used unmodified, as a separate replaceable file, which is the arrangement the LGPL is designed to permit. The README says so.
+
+Verified in desktop Chrome with HEIC files made by macOS, including one at 12 megapixels. Not yet tried with a photo taken on an iPhone, which may carry rotation and other features those test files lack.
+

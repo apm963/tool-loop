@@ -23,7 +23,7 @@ export function Cropper(props: { file: Blob; onDone(bytes: Uint8Array): void; on
       setCrop(coverCrop(loaded.width, loaded.height));
       setImage(loaded);
     } catch {
-      setError('That file could not be opened as a photo.');
+      setError('That file could not be opened as a photo. JPEG, PNG, WebP and HEIC photos are supported.');
     }
   });
   onCleanup(() => image()?.close());
@@ -71,6 +71,9 @@ export function Cropper(props: { file: Blob; onDone(bytes: Uint8Array): void; on
     <div class="cropper">
       <h2>Frame the tool</h2>
       <p class="muted">Drag and zoom until the tool fills the square. Only what is inside the square is kept.</p>
+      <Show when={!image() && !error()}>
+        <p role="status">Opening the photo…</p>
+      </Show>
       <canvas
         ref={canvas}
         width={PREVIEW_SIZE}
