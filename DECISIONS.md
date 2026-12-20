@@ -379,3 +379,12 @@ What was not shortened away: anything a person must know to choose. The disclosu
 
 **Setup now asks about notifications**, ticked and marked recommended like live sync, in builds that have a relay and browsers that can take them. Ticking it leads to the browser's own permission prompt on "Create my identity". Declining there, or any failure to subscribe, still creates the identity with notifications off; they can be turned on later under "You", where a failure is explained. The permission request is started before any waiting, because some browsers only allow it during the tap itself.
 
+## 59. No automatic spending cut-off, for now (2026-12-19)
+
+Adam asked for a hard account-wide spending limit of $100 against a denial-of-wallet attack. AWS has none: budgets alert, or trigger a few specific actions, on billing data that lags by most of a day. A real cap means capping each thing a stranger can drive up:
+
+- **The relay** is already bounded by its concurrency limit of 5 (roughly $50 a month if hammered without pause, an estimate), and the busy alarm emails within a day. Not done: having that alarm switch the relay off.
+- **The website** is not bounded: downloads beyond CloudFront's free monthly allowance are charged per gigabyte. Not done: an alarm that disables the distribution, or moving to a CloudFront pricing plan without overage charges (its terms unchecked).
+
+Deferred by Adam, who chose to accept the risk while the app has no users. The alerts in decision 57 remain the only protection.
+

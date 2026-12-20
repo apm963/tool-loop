@@ -31,6 +31,7 @@ Since the phases: category suggestions and filtering; make and model; change-awa
 
 - A mailbox on the relay, so that larger catch-ups can wait for an offline device. Not for images.
 - Proof-of-possession tokens for the relay (decision 53).
+- Capping what a stranger could cost the host (decision 59): switching the relay off automatically when it is hammered, and a ceiling on website downloads.
 
 - Per-tool or per-circle visibility; leaving a circle or removing a member.
 - Keeping received borrow requests in an inbox.
