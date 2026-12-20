@@ -229,6 +229,25 @@ export function You(props: { session: Session; profile: Person }) {
       <section>
         <h2>About ToolLoop</h2>
         <About relayHost={props.session.relayHost} />
+        <Show when={window.__toolloop}>
+          {(crash) => (
+            <>
+              <div class="actions">
+                <button type="button" onClick={() => crash().showReport()}>
+                  Show error report
+                </button>
+              </div>
+              <Show when={crash().lastReport()}>
+                {(last) => (
+                  <More label="Last crash">
+                    <p>What the app recorded the last time it failed to start or stopped working.</p>
+                    <pre class="report">{last()}</pre>
+                  </More>
+                )}
+              </Show>
+            </>
+          )}
+        </Show>
       </section>
 
       <section>

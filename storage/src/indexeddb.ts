@@ -188,7 +188,16 @@ export class IndexedDbStore implements Store {
         if (event.oldVersion < 4) request.result.createObjectStore(INBOX, { autoIncrement: true });
         if (event.oldVersion < 5) request.result.createObjectStore(NOTES, { keyPath: 'id' });
       };
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        // A newer version of the app, in another window or the service worker, wants to
+        // upgrade the database and cannot while this connection is open. Let go; the next
+        // use from here reopens, and fails plainly if this code is now too old.
+        request.result.onversionchange = () => {
+          request.result.close();
+          this.db = undefined;
+        };
+        resolve(request.result);
+      };
       request.onerror = () => reject(request.error);
       request.onblocked = () => reject(new Error('database upgrade blocked by another tab'));
     });

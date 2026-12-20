@@ -166,6 +166,8 @@ export interface SessionDeps {
   now(): number;
   checkPersistence(): Promise<Persistence>;
   requestPersistence(): Promise<Persistence>;
+  /** Told what starting up is about to do, so that if it never finishes, the crash screen can say where. */
+  stage?(name: string): void;
   /** Starts the app again from storage, after a restore or an erase replaced what is in it. */
   restart(): void;
   /** How to reach other members over the internet. Leave out where live sync is unavailable. */
@@ -369,7 +371,11 @@ const AUTHORING_MESSAGES: Partial<Record<AuthoringErrorCode, string>> = {
     'This tool has records from a newer version of ToolLoop. Update the app before changing who has it.',
 };
 
+/** How long starting up waits for the browser to say what notification subscription it holds. */
+const PUSH_CHECK_MS = 3000;
+
 export async function openSession(store: Store, deps: SessionDeps): Promise<Session> {
+  deps.stage?.('Opening storage');
   const [{ log, skipped }, stored, storedCircles, initialPersistence, initialBackup, savedSettings, storedNotes] = await Promise.all([
     openLog(store),
     store.loadIdentity(),
@@ -379,6 +385,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     store.loadSettings(),
     store.loadNotes(),
   ]);
+  deps.stage?.('Reading your records');
   let settings = savedSettings;
   const notes = new Map<string, StoredNote>(storedNotes.map((note) => [note.id, note]));
 
@@ -1273,7 +1280,10 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     if (published) {
       // Only when the device positively has a different one. "None found" can just mean
       // the service worker is not up yet, and wrongly announcing "off" would be worse.
-      const actual = await deps.push.current().catch(() => null);
+      // Nor may the browser's push machinery, if it never answers, keep the app from starting.
+      deps.stage?.('Checking notifications');
+      const gaveUp = new Promise<null>((resolve) => setTimeout(() => resolve(null), PUSH_CHECK_MS));
+      const actual = await Promise.race([deps.push.current().catch(() => null), gaveUp]);
       if (actual && actual.endpoint !== published.endpoint) {
         await commit(updatePush(identity, log.push(identity.publicKey), actual, deps.now()));
       }
@@ -1355,6 +1365,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       (circle, count) => setOnline((previous) => new Map(previous).set(circle, count)),
     );
   };
+  deps.stage?.('Connecting to live sync');
   connect();
 
   const holderOf = (view: ToolView): Person | null => (view.current?.holder ? person(view.current.holder) : null);

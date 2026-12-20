@@ -468,3 +468,19 @@ Time: 4 to 10 seconds a photo on a laptop. Not measured on a phone.
 - **Look up barcodes.** Reading one on the device is easy and yields only a number. Turning it into a product needs a database someone hosts, who would learn what each user owns. Barcodes are also mostly on packaging, not tools.
 - **Recognise a tool by its shape.** The small image classifiers that fit in a browser know a handful of tools. Models that would do it well are tens to hundreds of megabytes and were not tried. Since most labels name the tool anyway, reading turned out to cover much of this.
 - **Use the phone's own text scanner.** Recent iPhones and Android keyboards can scan text into any text box, with nothing for the app to do. That is one field at a time and depends on the phone, but it is there for anyone whose copy has no reader.
+
+## 66. A crash screen that does not depend on the app (2026-12-19)
+
+Adam's installed copy showed an empty screen after an update, not for the first time, and recovered by itself before the cause was found. On a phone there is no console to read, so the next occurrence would have been as opaque as this one.
+
+`app/public/boot.js` is a small plain script, loaded before the app and importing nothing, so it works when the app's own code fails to load. It shows a screen with an apology, "Try again", "Repair the app and reload" and a "Show error" toggle, in three cases:
+
+- an error, a rejected promise, or a script that would not load, **before the first screen is up**;
+- the same **later, if the screen has been left empty**. An error in the background while the app is otherwise working is recorded but does not take the screen away from someone mid-task;
+- **no first screen after 15 seconds**. A start that hangs throws nothing, so only a timer catches it. The app reports each step of starting (opening storage, checking notifications, and so on), and the report says which it stopped at.
+
+The report has the version, the step, the errors with their stack traces, the state of the service worker, and which caches and databases exist. It leaves out the part of the address after `#`, which can carry a message. The last one is kept (in `localStorage`, which holds nothing else) and can be read under "You", along with errors recorded since the app was opened.
+
+"Repair" unregisters the service worker and deletes the cached copies of the app's files, then reloads. It does not touch the database. It is offered, not done automatically: the cause of the empty screens is not known, and repairing silently would hide the evidence.
+
+**The cause was not established.** Nothing had been deployed between the screen going empty and it working again. Two things that could hang or stall a start were tightened anyway: starting no longer waits more than three seconds for the browser to report its notification subscription, and a copy of the app left open now lets go of the database when a newer copy needs to upgrade it.

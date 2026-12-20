@@ -15,6 +15,8 @@ if (initialMessage) history.replaceState(null, '', location.pathname + location.
 
 try {
   const session = await openSession(new IndexedDbStore(), {
+    // Tells the crash screen how far starting up got, should it stop.
+    stage: (name) => window.__toolloop?.at(name),
     now: () => Date.now(),
     checkPersistence,
     requestPersistence,
@@ -28,20 +30,32 @@ try {
       ? { readLabel: async (photo, onProgress) => (await import('./label')).readLabel(photo, onProgress) }
       : {}),
   });
+  window.__toolloop?.at('Drawing the first screen');
   render(() => <App session={session} {...(initialMessage ? { initialMessage } : {})} />, root);
+  window.__toolloop?.ready();
 } catch (error) {
   // Typically private browsing with IndexedDB disabled. Without storage there is nothing useful to show.
   console.error(error);
+  window.__toolloop?.note(error);
   render(
     () => (
       <main class="page">
         <h1>ToolLoop can't start</h1>
         <p>This browser would not open local storage, which ToolLoop needs to keep your identity and tools.</p>
-        <p>If you are in a private window, try a normal one.</p>
+        <p>If you are in a private window, try a normal one. If the app has just updated, close it fully and open it again.</p>
+        <div class="actions">
+          <button type="button" onClick={() => window.__toolloop?.showReport()}>
+            Show error
+          </button>
+          <button type="button" class="primary" onClick={() => location.reload()}>
+            Try again
+          </button>
+        </div>
       </main>
     ),
     root,
   );
+  window.__toolloop?.ready();
 }
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {

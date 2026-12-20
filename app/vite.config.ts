@@ -38,6 +38,8 @@ function contentSecurityPolicy(relayOrigin: string | null, labelReader: boolean)
     apply: 'build',
     transformIndexHtml: () => [
       { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: csp(relayOrigin, labelReader) }, injectTo: 'head-prepend' },
+      // For the crash screen (public/boot.js), which cannot read anything compiled into the app.
+      { tag: 'meta', attrs: { name: 'toolloop-version', content: appVersion() }, injectTo: 'head' },
     ],
   };
 }

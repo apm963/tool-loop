@@ -624,3 +624,10 @@ button.chip {
   border-radius: 999px;
   text-align: left;
 }
+
+pre.report {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.8rem;
+  user-select: text;
+}
