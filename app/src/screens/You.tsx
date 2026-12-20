@@ -4,6 +4,7 @@ import { MAX_REMINDER_DAYS, type Person, type Session } from '../session';
 import { About } from '../ui/About';
 import { saveFile } from '../ui/files';
 import { formatDate } from '../ui/format';
+import { More } from '../ui/More';
 
 const PERSISTENCE: Record<Persistence, string> = {
   persistent: 'This browser has agreed not to clear ToolLoop\'s data on its own.',
@@ -14,6 +15,10 @@ const PERSISTENCE: Record<Persistence, string> = {
 
 const ERASE_WORD = 'ERASE';
 
+/**
+ * Settings. Each section is a heading, one sentence and a control; anything
+ * longer sits behind "Learn more", so the page can be taken in at a glance.
+ */
 export function You(props: { session: Session; profile: Person }) {
   const [passphrase, setPassphrase] = createSignal('');
   const [again, setAgain] = createSignal('');
@@ -50,51 +55,17 @@ export function You(props: { session: Session; profile: Person }) {
       <section>
         <h2>Your fingerprint</h2>
         <p class="fingerprint">{props.profile.fingerprint}</p>
-        <p>A short code for your identity. Friends can compare it with you to be sure they have the real you.</p>
+        <More label="What is this?">
+          <p>A short code for your identity. Friends can compare it with you to be sure they have the real you.</p>
+        </More>
       </section>
-
-      <section>
-        <h2>Where your data lives</h2>
-        <p>Only on this device. {PERSISTENCE[props.session.persistence()]}</p>
-        <Show when={props.session.skippedEvents > 0}>
-          <p class="error" role="alert">
-            {props.session.skippedEvents} stored record(s) failed verification when ToolLoop started and were ignored.
-            The storage on this device may be damaged.
-          </p>
-        </Show>
-      </section>
-
-      <Show when={props.session.live().available}>
-        <section>
-          <h2>Live sync</h2>
-          <label class="check">
-            <input
-              type="checkbox"
-              name="liveSync"
-              checked={props.session.live().enabled}
-              onChange={(e) => void props.session.setLive(e.currentTarget.checked)}
-            />
-            <span>Sync automatically with circle members who are online</span>
-          </label>
-          <p class="muted">
-            When on, ToolLoop uses public relay servers to find your circle members' devices, then connects to them
-            directly. The relays cannot read anything you share, but they and your circle members' devices can see
-            your internet address. It will not connect on every network; scanning codes always works.
-          </p>
-        </section>
-      </Show>
 
       <Show when={props.session.notifications().available}>
         <section>
           <h2>Notifications</h2>
           <Show
             when={props.session.notifications().supported}
-            fallback={
-              <p>
-                This browser cannot receive notifications as it is. On an iPhone or iPad, add ToolLoop to your Home
-                Screen and open it from there, then come back to this page.
-              </p>
-            }
+            fallback={<p>Not available in this browser. On an iPhone or iPad, add ToolLoop to your Home Screen first.</p>}
           >
             <label class="check">
               <input
@@ -108,26 +79,55 @@ export function You(props: { session: Session; profile: Person }) {
                   setNotifyError('');
                   void props.session
                     .setNotifications(box.checked)
-                    .catch((error: unknown) => {
-                      setNotifyError(error instanceof Error ? error.message : String(error));
+                    .catch((failure: unknown) => {
+                      setNotifyError(failure instanceof Error ? failure.message : String(failure));
                       box.checked = props.session.notifications().enabled;
                     })
                     .finally(() => setNotifying(false));
                 }}
               />
-              <span>Notify me when someone hands me a tool, accepts mine, or asks to borrow one</span>
+              <span>Notify me about handovers and requests</span>
             </label>
             <Show when={notifyError()}>
               <p class="error" role="alert">
                 {notifyError()}
               </p>
             </Show>
-            <p class="muted">
-              Works when ToolLoop is closed. Your circle members' apps are given an address for this device, and what
-              they send passes, encrypted, through a relay at {props.session.relayHost} and your browser maker's
-              notification service. Neither can read it. Both can see that this device received something, and when.
-            </p>
           </Show>
+          <More>
+            <p>
+              You hear when someone hands you a tool, accepts one from you, or asks to borrow one, even with ToolLoop
+              closed. Your circle members' apps are given an address for this device, and what they send passes,
+              encrypted, through a relay at {props.session.relayHost} and your browser maker's notification service.
+              Neither can read it. Both can see that this device received something, and when.
+            </p>
+            <p>
+              On an iPhone or iPad this only works once ToolLoop has been added to your Home Screen and opened from
+              there.
+            </p>
+          </More>
+        </section>
+      </Show>
+
+      <Show when={props.session.live().available}>
+        <section>
+          <h2>Live sync</h2>
+          <label class="check">
+            <input
+              type="checkbox"
+              name="liveSync"
+              checked={props.session.live().enabled}
+              onChange={(e) => void props.session.setLive(e.currentTarget.checked)}
+            />
+            <span>Sync with friends automatically</span>
+          </label>
+          <More>
+            <p>
+              When on, ToolLoop uses public relay servers to find your circle members' devices, then connects to them
+              directly. The relays cannot read anything you share, but they and your circle members' devices can see
+              your internet address. It will not connect on every network; scanning codes always works.
+            </p>
+          </More>
         </section>
       </Show>
 
@@ -141,9 +141,7 @@ export function You(props: { session: Session; profile: Person }) {
                 {props.session.backupStatus().changed ? 'Things have changed since.' : 'Nothing has changed since.'}
               </>
             )}
-          </Show>{' '}
-          A backup file holds your identity, your circles and every record, locked with a passphrase. It is the only
-          way to recover from a lost device, and how you move to a new one.
+          </Show>
         </p>
         <form onSubmit={backup}>
           <label>
@@ -169,9 +167,7 @@ export function You(props: { session: Session; profile: Person }) {
               required
             />
           </label>
-          <p class="muted">
-            Nobody can reset this passphrase. Anyone who has both the file and the passphrase can act as you.
-          </p>
+          <p class="muted">Nobody can reset this passphrase.</p>
           <Show when={error()}>
             <p class="error" role="alert">
               {error()}
@@ -186,10 +182,6 @@ export function You(props: { session: Session; profile: Person }) {
             </button>
           </div>
         </form>
-      </section>
-
-      <section>
-        <h2>Backup reminders</h2>
         <label>
           Remind me after this many days
           <input
@@ -205,15 +197,33 @@ export function You(props: { session: Session; profile: Person }) {
             }}
           />
         </label>
-        <p class="muted">You are only reminded if something has changed since your last backup.</p>
+        <More>
+          <p>
+            A backup file holds your identity, your circles, your records and your tool photos, locked with the
+            passphrase. It is the only way to recover from a lost device, and how you move to a new one. Anyone who has
+            both the file and the passphrase can act as you.
+          </p>
+          <p>You are only reminded if something has changed since your last backup.</p>
+          <p>
+            <strong>Moving to a new phone:</strong> make a backup here, open ToolLoop on the new phone and choose “I
+            have a backup file”, then erase this one. Do not keep using both: two devices acting as you will create
+            conflicting records.
+          </p>
+        </More>
       </section>
 
       <section>
-        <h2>Moving to a new phone</h2>
-        <p>
-          Make a backup here, open ToolLoop on the new phone and choose “I have a backup file”, then erase this one.
-          Do not keep using both: two devices acting as you will create conflicting records.
-        </p>
+        <h2>Storage</h2>
+        <p>Your data is kept only on this device.</p>
+        <Show when={props.session.skippedEvents > 0}>
+          <p class="error" role="alert">
+            {props.session.skippedEvents} stored record(s) failed verification when ToolLoop started and were ignored.
+            The storage on this device may be damaged.
+          </p>
+        </Show>
+        <More>
+          <p>{PERSISTENCE[props.session.persistence()]}</p>
+        </More>
       </section>
 
       <section>
@@ -223,10 +233,13 @@ export function You(props: { session: Session; profile: Person }) {
 
       <section>
         <h2>Erase this device</h2>
-        <p>
-          Removes your identity, circles and records from this device. Without a backup file they cannot be recovered.
-          It does not remove anything from your friends' devices.
-        </p>
+        <p>Removes everything from this device. It cannot be undone.</p>
+        <More>
+          <p>
+            Your identity, circles and records are deleted from this device. Without a backup file they cannot be
+            recovered. Nothing is removed from your friends' devices.
+          </p>
+        </More>
         <label>
           Type {ERASE_WORD} to confirm
           <input name="eraseConfirm" value={confirmErase()} onInput={(e) => setConfirmErase(e.currentTarget.value)} autocomplete="off" />

@@ -4,7 +4,9 @@
 #
 # Usage: infra/deploy-relay.sh            (uses the apm963 AWS profile)
 #        AWS_PROFILE=other infra/deploy-relay.sh
-#        ALERT_EMAIL=you@example.com infra/deploy-relay.sh   (adds a spend alarm)
+#        ALERT_EMAIL=you@example.com infra/deploy-relay.sh   (adds busy and spend alerts;
+#          the address is kept in the stack, not in this repository, and is remembered
+#          by later runs)
 set -euo pipefail
 
 PROFILE="${AWS_PROFILE:-apm963}"

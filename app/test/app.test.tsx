@@ -145,7 +145,7 @@ describe('inventory', () => {
     expect(text()).toContain('Your identity lives only on this device');
     // Open source is stated up front, with a link to the code.
     const source = () => document.querySelector<HTMLAnchorElement>('a[href="https://github.com/apm963/tool-loop"]');
-    expect(text()).toContain('free and open source, under the 0BSD licence');
+    expect(text()).toContain('Free and open source (0BSD)');
     expect(source()).toMatchObject({ target: '_blank', rel: 'noopener noreferrer' });
     await onboard('Adam');
 
@@ -767,7 +767,8 @@ describe('circles and lending', () => {
 
   it('describes itself as entirely peer-to-peer, and offers no notifications, when built without a relay', async () => {
     await mount();
-    expect(text()).toContain('with no accounts and no servers');
+    // Setup has nothing to ask about notifications in such a build.
+    expect(document.querySelector('[name="notifications"]')).toBeNull();
     await onboard('Adam');
     button('You').click();
     expect(text()).toContain('entirely peer-to-peer');
@@ -779,28 +780,52 @@ describe('circles and lending', () => {
   it('describes its relay honestly, and offers notifications, when built with one', async () => {
     const push = fakePush();
     const { session: me } = await mount(new MemoryStore(), undefined, undefined, { push, relayHost: 'relay.example' });
-    expect(text()).not.toContain('no servers');
-    expect(text()).toContain('Everything is kept on your own devices');
+    // Setup asks, recommends it, and says where notifications pass through for anyone who looks.
+    expect(field('notifications').checked).toBe(true);
+    expect(text()).toContain('through a relay at relay.example');
     await onboard('Adam');
+    expect(me.notifications().enabled).toBe(true);
     button('You').click();
     expect(text()).toContain('a relay at relay.example forwards encrypted notifications');
     expect(text()).toContain('cannot read them and keeps nothing');
     expect(text()).not.toContain('entirely peer-to-peer');
 
     const box = field('notifications');
-    expect(box.checked).toBe(false);
+    expect(box.checked).toBe(true);
     expect(text()).toContain('Both can see that this device received something');
-    box.checked = true;
-    box.dispatchEvent(new Event('change', { bubbles: true }));
-    await vi.waitFor(() => expect(me.notifications().enabled).toBe(true));
     box.checked = false;
     box.dispatchEvent(new Event('change', { bubbles: true }));
     await vi.waitFor(() => expect(me.notifications().enabled).toBe(false));
+    box.checked = true;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(me.notifications().enabled).toBe(true));
+  });
+
+  it('leaves notifications off when setup is told not to turn them on', async () => {
+    const { session: me } = await mount(new MemoryStore(), undefined, undefined, { push: fakePush(), relayHost: 'relay.example' });
+    const box = field('notifications');
+    box.checked = false;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+    await onboard('Adam');
+    expect(me.notifications().enabled).toBe(false);
+  });
+
+  it('keeps the detail on each screen behind "Learn more", closed until asked for', async () => {
+    await mount(new MemoryStore(), undefined, liveNetwork(), { push: fakePush(), relayHost: 'relay.example' });
+    const closed = () => [...document.querySelectorAll<HTMLDetailsElement>('details.learn')];
+    expect(closed().length).toBeGreaterThanOrEqual(3);
+    expect(closed().every((d) => !d.open)).toBe(true);
+    await onboard('Adam');
+    button('You').click();
+    expect(closed().length).toBeGreaterThanOrEqual(6);
+    expect(closed().every((d) => !d.open)).toBe(true);
   });
 
   it('explains when notifications are refused or the browser cannot take them', async () => {
     const { session: me } = await mount(new MemoryStore(), undefined, undefined, { push: fakePush({ allow: false }), relayHost: 'relay.example' });
+    // Saying no to the browser during setup does not get in the way of setting up.
     await onboard('Adam');
+    expect(me.notifications().enabled).toBe(false);
     button('You').click();
     const box = field('notifications');
     box.checked = true;

@@ -1,3 +1,5 @@
+import { More } from './More';
+
 /** Where the source lives. The app links to it so anyone can check what they are running. */
 export const REPO_URL = 'https://github.com/apm963/tool-loop';
 
@@ -7,26 +9,30 @@ export const REPO_URL = 'https://github.com/apm963/tool-loop';
  * was built. `brief` is the one-line form for the first screen.
  */
 export function About(props: { brief?: boolean; relayHost: string | null }) {
-  const link = (
+  const link = (text: string) => (
     <a href={REPO_URL} target="_blank" rel="noopener noreferrer">
-      {props.brief ? 'Read the source' : 'github.com/apm963/tool-loop'}
+      {text}
     </a>
   );
   return props.brief ? (
-    <p class="muted about">ToolLoop is free and open source, under the 0BSD licence. {link}.</p>
+    <p class="muted about">Free and open source (0BSD). {link('Read the source')}.</p>
   ) : (
     <>
       <p>
-        {props.relayHost
-          ? `This copy of ToolLoop is peer-to-peer, with one optional extra. Your tools, circles and records are stored on your devices and passed directly between them. If you turn notifications on, a relay at ${props.relayHost} forwards encrypted notifications to your friends' phones; it cannot read them and keeps nothing.`
-          : 'This copy of ToolLoop is entirely peer-to-peer. It has no server of its own: your tools, circles and records are stored on your devices and passed directly between them.'}
-      </p>
-      <p>
-        ToolLoop is free and open source. Its licence, 0BSD, lets anyone use, change and share it with no conditions
-        and no credit required. The code is at {link}: you can read exactly what this app does, report a problem, or
-        contribute an improvement.
+        Free and open source, under the 0BSD licence. {link('github.com/apm963/tool-loop')}
       </p>
       <p class="muted">Version {__APP_VERSION__}</p>
+      <More>
+        <p>
+          {props.relayHost
+            ? `This copy of ToolLoop is peer-to-peer, with one optional extra. Your tools, circles and records are stored on your devices and passed directly between them. If you turn notifications on, a relay at ${props.relayHost} forwards encrypted notifications to your friends' phones; it cannot read them and keeps nothing.`
+            : 'This copy of ToolLoop is entirely peer-to-peer. It has no server of its own: your tools, circles and records are stored on your devices and passed directly between them.'}
+        </p>
+        <p>
+          The licence lets anyone use, change and share ToolLoop with no conditions and no credit required. At the
+          address above you can read exactly what this app does, report a problem, or contribute an improvement.
+        </p>
+      </More>
     </>
   );
 }

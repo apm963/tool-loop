@@ -571,3 +571,37 @@ a {
   margin-top: 2rem;
   font-size: 0.9rem;
 }
+
+details.learn {
+  margin-top: 0.35rem;
+  font-size: 0.95rem;
+  font-weight: 400;
+}
+
+details.learn summary {
+  display: inline-block;
+  cursor: pointer;
+  color: var(--accent);
+  /* Room for a thumb, without making the line look taller than the text around it. */
+  padding: 0.25rem 0;
+}
+
+details.learn > div {
+  margin-top: 0.25rem;
+  padding: 0.1rem 0 0.1rem 0.75rem;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+
+.choice {
+  display: grid;
+}
+
+.choice details.learn {
+  /* Line up with the label text, past the checkbox. */
+  margin-left: 1.85rem;
+}
+
+.notice details.learn > div {
+  color: inherit;
+}

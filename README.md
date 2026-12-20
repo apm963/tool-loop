@@ -27,7 +27,7 @@ Keep track of who has borrowed whose tools, among friends. No accounts, no ads, 
 
 The app needs no backend. The site is a set of static files; after the first load, it runs entirely on your device, and devices exchange records directly: by QR code, link, file, or a live connection between two phones.
 
-The one exception is optional, and off unless you turn it on: notifications. Phones only accept notifications from a server, so the official site runs a small relay that forwards them. It forwards messages it cannot read, stores nothing, and the app works the same without it. A copy of ToolLoop can be built with no relay at all, in which case it has no notification feature and nothing but your friends' devices ever receives your data. Each copy says which kind it is under "You". The design is in [`docs/push-relay.md`](docs/push-relay.md).
+The one exception is optional, and off unless you turn it on: notifications. Phones only accept notifications from a server, so the official site runs a small relay that forwards them. It forwards messages it cannot read, stores nothing, and the app works the same without it. A copy of ToolLoop can be built with no relay at all, in which case it has no notification feature and nothing but your friends' devices ever receives your data. Each copy says which kind it is under "You", in "About ToolLoop". The design is in [`docs/push-relay.md`](docs/push-relay.md).
 
 - **Your identity is a key pair** generated on your device. The public half is your ID.
 - **Everything that happens is a signed event** (a tool was created, offered, accepted, reclaimed). Each tool's events form a chain in which every event refers to the one before it, so history cannot be quietly rewritten. Who holds what is worked out from the events, never stored separately.
@@ -94,7 +94,7 @@ The build is plain static files and runs from any HTTPS host. Two things to know
 
 `infra/hosting.yaml` is a CloudFormation template for a private S3 bucket behind CloudFront, and `infra/deploy.sh` publishes to it. Neither is needed for other hosts.
 
-**Your copy is entirely peer-to-peer unless you choose otherwise.** `npm run build` produces an app with no notification feature that contacts no server of yours. To offer notifications, deploy a relay (`infra/deploy-relay.sh`, or run `relay/src` anywhere that can serve HTTPS) and build with `VITE_PUSH_RELAY_URL` set to its address. The app's wording and security policy follow that setting.
+**Your copy is entirely peer-to-peer unless you choose otherwise.** `npm run build` produces an app with no notification feature that contacts no server of yours. To offer notifications, deploy a relay (`infra/deploy-relay.sh`, or run `relay/src` anywhere that can serve HTTPS) and build with `VITE_PUSH_RELAY_URL` set to its address. The app's wording and security policy follow that setting. Pass `ALERT_EMAIL` to the relay's deploy script to be emailed if it gets unusually busy or starts to cost money.
 
 ## Contributing
 

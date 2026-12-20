@@ -29,13 +29,22 @@ Parameters:
     Type: String
     Default: ''
     Description: >-
-      If set, AWS emails this address when the account's monthly spend passes
-      MonthlyBudgetUsd. Leave empty for no budget alarm.
+      If set, this address is emailed when the relay is unusually busy and when
+      ToolLoop's monthly spend passes MonthlyBudgetUsd. Leave empty for neither.
   MonthlyBudgetUsd:
     Type: Number
     Default: 1
     MinValue: 1
-    Description: The spend, in US dollars per month, that triggers the alarm.
+    Description: >-
+      The spend, in US dollars per month, on resources tagged project=toolloop
+      that triggers the budget email.
+  DailyRequestAlarm:
+    Type: Number
+    Default: 20000
+    MinValue: 100
+    Description: >-
+      Requests to the relay in one day that count as unusual. Friend-group use
+      is a few dozen - this is set to catch misuse long before it costs anything.
 
 Conditions:
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, '']]
@@ -129,6 +138,37 @@ Resources:
       Principal: '*'
       InvokedViaFunctionUrl: true
 
+  # Two warnings, because they catch different things. The request alarm fires
+  # within a day of the relay being hammered, before any bill exists. The
+  # budget is the backstop on actual money, but billing data lags by a day or so.
+  Alerts:
+    Type: AWS::SNS::Topic
+    Condition: HasAlertEmail
+    Properties:
+      DisplayName: ToolLoop relay
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  BusyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasAlertEmail
+    Properties:
+      AlarmDescription: The ToolLoop push relay handled an unusual number of requests in a day
+      Namespace: AWS/Lambda
+      MetricName: Invocations
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref Function
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      Threshold: !Ref DailyRequestAlarm
+      ComparisonOperator: GreaterThanThreshold
+      # No requests at all is the normal quiet state, not a fault.
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
   Budget:
     Type: AWS::Budgets::Budget
     Condition: HasAlertEmail
@@ -139,6 +179,12 @@ Resources:
         BudgetLimit:
           Amount: !Ref MonthlyBudgetUsd
           Unit: USD
+        # Only ToolLoop's own resources, which both stacks tag. The account holds
+        # other things, so an account-wide limit this low would always be exceeded.
+        # Needs "project" switched on as a cost allocation tag in Billing.
+        CostFilters:
+          TagKeyValue:
+            - user:project$toolloop
       NotificationsWithSubscribers:
         - Notification:
             NotificationType: ACTUAL

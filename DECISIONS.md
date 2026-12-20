@@ -360,3 +360,22 @@ Why Chrome does this was not established; the behaviour was. Unit tests could no
 
 Supersedes the mechanism in decision 17, not its policy. The worker was a string template emitted by the build. It now handles pushes, which needs the app's own code (decoding, verification, storage), so it is written in TypeScript (`app/src/sw.ts`) and built as a second, self-contained bundle after the app, with the list of files to cache injected. Still no Workbox. It grew from about 1 kB to about 100 kB.
 
+## 57. Relay alerts: a busy alarm and a budget scoped to ToolLoop (2026-12-19)
+
+Completes the part of decision 53 that was waiting for an address. Two alerts, because they catch different things:
+
+- **A CloudWatch alarm** on the relay handling more than 20,000 requests in a day (friend-group use is a few dozen). It fires within a day, before any bill exists. Within the alarm free tier.
+- **An AWS budget of $1 a month** as the backstop on actual money. It counts only resources tagged `project=toolloop`, which both stacks apply, because the account holds unrelated things that already cost more than that; an account-wide limit would always be exceeded. This needed `project` switched on as a cost allocation tag in Billing, a one-off account setting made outside the template. Tagged costs only count from that day on.
+
+The address is a stack parameter given at deploy time (`ALERT_EMAIL`). CloudFormation remembers it for later deploys and it is not in the repository. Adam offered a Gmail address and a forwarding one on his own domain; the Gmail one was used, since an alert about this account should not depend on mail forwarding that runs in the same account.
+
+## 58. One sentence per choice, detail behind "Learn more" (2026-12-19)
+
+Adam found setup and the "You" page too wordy, at the risk of overwhelming people, and asked for a one-sentence summary with the full text available on request. Each choice or section is now a heading, at most one short sentence, and its control. The earlier text, unchanged in substance, sits in a closed `<details>` element labelled "Learn more" beside it.
+
+`<details>` rather than a tooltip or modal: it is native, works by keyboard and screen reader without script, needs no positioning on a small screen, and keeps the explanation next to the thing explained. The one thing still shown in full at setup is that the identity lives only on this device, since that is the warning people most need and least expect.
+
+What was not shortened away: anything a person must know to choose. The disclosures about what live sync and notifications reveal are one tap away from the checkbox they concern, and each build still says whether it uses a relay, and which, under "About ToolLoop".
+
+**Setup now asks about notifications**, ticked and marked recommended like live sync, in builds that have a relay and browsers that can take them. Ticking it leads to the browser's own permission prompt on "Create my identity". Declining there, or any failure to subscribe, still creates the identity with notifications off; they can be turned on later under "You", where a failure is explained. The permission request is started before any waiting, because some browsers only allow it during the tap itself.
+

@@ -30,8 +30,7 @@ Since the phases: category suggestions and filtering; make and model; change-awa
 ## Not scheduled
 
 - A mailbox on the relay, so that larger catch-ups can wait for an offline device. Not for images.
-- Proof-of-possession tokens for the relay (decision 53), and a spending alarm once there is an address to send it to.
-- Asking about notifications during setup, as live sync is.
+- Proof-of-possession tokens for the relay (decision 53).
 
 - Per-tool or per-circle visibility; leaving a circle or removing a member.
 - Keeping received borrow requests in an inbox.

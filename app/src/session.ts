@@ -238,7 +238,12 @@ export interface Session {
   /** True if any loan of this tool is past its due date. */
   overdue(tool: ToolView): boolean;
 
-  createIdentity(displayName: string): Promise<void>;
+  /**
+   * Creates this device's identity. With `notifications`, also asks the browser
+   * for permission and tells future circles where to notify this device; if the
+   * user says no to the browser, the identity is still created.
+   */
+  createIdentity(displayName: string, options?: { notifications?: boolean }): Promise<void>;
   addTool(details: ToolDetails): Promise<void>;
   editTool(tool: ToolId, details: ToolDetails & { listing: Listing }): Promise<void>;
   reclaim(tool: ToolId, outcome: OwnerReclaim['outcome']): Promise<void>;
@@ -584,18 +589,23 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
 
     overdue: (tool) => isOverdue(tool, deps.now()),
 
-    async createIdentity(displayName) {
-      // Started before any await: some browsers only grant this during the user's click.
-      const persisting = deps.requestPersistence();
+    async createIdentity(displayName, options = {}) {
       const name = displayName.trim();
       if (identity) throw new Error('This device already has an identity.');
       if (name.length === 0 || name.length > MAX_DISPLAY_NAME) {
         throw new Error(`Enter a name of 1 to ${MAX_DISPLAY_NAME} characters.`);
       }
+      // Both of these may prompt, and some browsers only allow that during the
+      // user's click, so they are started here, before anything is awaited.
+      const persisting = deps.requestPersistence();
+      const subscribing = options.notifications && deps.push?.supported() ? deps.push.subscribe().catch(() => null) : null;
+
       const created = generateIdentity();
       await store.saveIdentity({ secretKey: created.secretKey, displayName: name, createdAt: deps.now() });
       identity = created;
       await commit(updateProfile(created, undefined, name, deps.now()));
+      const target = await subscribing;
+      if (target) await commit(updatePush(created, undefined, target, deps.now()));
       connect();
       setPersistence(await persisting);
     },
