@@ -4,8 +4,8 @@ import { join, resolve } from 'node:path';
 import { build, type Plugin } from 'vite';
 
 /**
- * Very large chunks are optional extras loaded on demand (the HEIC photo
- * decoder). Fetching them for everyone at install would cost megabytes most
+ * Very large files are optional extras loaded on demand (the HEIC photo
+ * decoder, the label reader's runtime). Fetching them for everyone at install would cost megabytes most
  * people never use.
  */
 const MAX_PRECACHED_CHUNK_BYTES = 1024 * 1024;
@@ -38,7 +38,8 @@ export function serviceWorker(): Plugin {
       const hash = createHash('sha256');
       files = ['./'];
       for (const [name, item] of Object.entries(bundle).sort(([a], [b]) => a.localeCompare(b))) {
-        if (item.type === 'chunk' && item.code.length > MAX_PRECACHED_CHUNK_BYTES) continue;
+        const size = item.type === 'chunk' ? item.code.length : item.source.length;
+        if (size > MAX_PRECACHED_CHUNK_BYTES) continue;
         files.push(name);
         hash.update(name).update(item.type === 'chunk' ? item.code : item.source);
       }

@@ -35,6 +35,16 @@ else
   echo "Building without a push relay (peer-to-peer only)"
 fi
 
+# The official site includes the on-device label reader (DECISIONS.md, 63).
+# TOOLLOOP_LABEL_READER=0 builds without it.
+if [[ "${TOOLLOOP_LABEL_READER:-1}" != "0" ]]; then
+  export VITE_LABEL_READER=1
+  echo "Building with the label reader"
+else
+  unset VITE_LABEL_READER
+  echo "Building without the label reader"
+fi
+
 (cd "$ROOT" && npm test && npm run build)
 
 # Files under assets/ have a content hash in their name, so they can be cached
@@ -46,7 +56,29 @@ aws s3 sync "$DIST/assets" "s3://$BUCKET/assets" --profile "$PROFILE" --region "
 # Everything else keeps its name between releases (the page, the service
 # worker, the manifest, icons), so browsers must check for a new copy each time.
 aws s3 sync "$DIST" "s3://$BUCKET" --profile "$PROFILE" --region "$REGION" \
-  --exclude "assets/*" --cache-control "no-cache" --delete
+  --exclude "assets/*" --exclude "ocr/*" --cache-control "no-cache" --delete
+
+# The label reader's models and runtime are large, and CloudFront compresses nothing
+# over 10 MB, so they are stored already compressed. Every browser that can run them
+# accepts gzip. The app keeps its own copy after first use, so "no-cache" costs little.
+if [[ -d "$DIST/ocr" ]]; then
+  PACKED="$(mktemp -d)"
+  for FILE in "$DIST"/ocr/*; do
+    NAME="$(basename "$FILE")"
+    case "$NAME" in
+      *.wasm) TYPE="application/wasm" ;;
+      *.mjs) TYPE="text/javascript" ;;
+      *.txt) TYPE="text/plain; charset=utf-8" ;;
+      *) TYPE="application/octet-stream" ;;
+    esac
+    gzip -9 -c "$FILE" > "$PACKED/$NAME"
+    aws s3 cp "$PACKED/$NAME" "s3://$BUCKET/ocr/$NAME" --profile "$PROFILE" --region "$REGION" \
+      --content-type "$TYPE" --content-encoding gzip --cache-control "no-cache" --only-show-errors
+  done
+  rm -rf "$PACKED"
+else
+  aws s3 rm "s3://$BUCKET/ocr/" --recursive --profile "$PROFILE" --region "$REGION" --only-show-errors
+fi
 
 # Last, remove assets left over from previous releases.
 aws s3 sync "$DIST/assets" "s3://$BUCKET/assets" --profile "$PROFILE" --region "$REGION" \

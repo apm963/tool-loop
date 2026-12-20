@@ -1,7 +1,9 @@
 import type { Listing, ToolDetails } from '@toolloop/core';
 import { createSignal, For, Show, type JSX } from 'solid-js';
+import type { LabelSuggestion } from '../label/parse';
 import type { Session } from '../session';
 import { Cropper } from '../ui/Cropper';
+import { More } from '../ui/More';
 
 // Mirrors the limits in core's event schema, so the browser stops over-long input before signing does.
 const MAX_NAME = 100;
@@ -38,6 +40,41 @@ export function ToolForm(props: {
   };
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
+
+  // Reading the label: what was found, and which fields it filled, so that a
+  // later, better reading can replace its own earlier guess but never the user's typing.
+  const [reading, setReading] = createSignal<'idle' | 'reading' | 'done' | 'nothing' | 'failed'>('idle');
+  const [found, setFound] = createSignal<LabelSuggestion>({ lines: [] });
+  const fields = { name: [name, setName], category: [category, setCategory], make: [make, setMake], model: [model, setModel] } as const;
+  const filled = new Map<keyof typeof fields, string>();
+  const [filledNames, setFilledNames] = createSignal<string[]>([]);
+  const apply = (suggestion: LabelSuggestion) => {
+    for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
+      const [get, set] = fields[key];
+      const value = suggestion[key];
+      if (!value || (get().trim() !== '' && get() !== filled.get(key))) continue;
+      set(value);
+      filled.set(key, value);
+    }
+    // Only what is still as the reader left it: a box the user has since retyped is theirs.
+    setFilledNames((Object.keys(fields) as (keyof typeof fields)[]).filter((key) => filled.has(key) && fields[key][0]() === filled.get(key)));
+    setFound(suggestion);
+  };
+  let latest = 0;
+  const readFrom = (file: Blob | undefined) => {
+    const read = props.session.readLabel;
+    if (!file || !read) return;
+    const mine = ++latest;
+    setReading('reading');
+    read(file, (early) => mine === latest && apply(early)).then(
+      (suggestion) => {
+        if (mine !== latest) return;
+        apply(suggestion);
+        setReading(filled.size > 0 || suggestion.lines.length > 0 ? 'done' : 'nothing');
+      },
+      () => mine === latest && setReading('failed'),
+    );
+  };
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -91,10 +128,26 @@ export function ToolForm(props: {
               accept="image/*"
               onChange={(e) => {
                 setPicked(e.currentTarget.files?.[0]);
+                // The same photo often shows the maker's name or a nameplate.
+                readFrom(e.currentTarget.files?.[0]);
                 e.currentTarget.value = '';
               }}
             />
           </label>
+          <Show when={props.session.readLabel}>
+            <label class="file-button">
+              Read a label
+              <input
+                type="file"
+                name="label"
+                accept="image/*"
+                onChange={(e) => {
+                  readFrom(e.currentTarget.files?.[0]);
+                  e.currentTarget.value = '';
+                }}
+              />
+            </label>
+          </Show>
           <Show when={photo()}>
             <button type="button" onClick={() => setPhoto(null)}>
               Remove photo
@@ -102,6 +155,46 @@ export function ToolForm(props: {
           </Show>
         </div>
       </div>
+      <Show when={props.session.readLabel}>
+        <div class="reader">
+          <p role="status" class="muted">
+            {reading() === 'idle'
+              ? 'A photo of the tool or its label can fill in the details below.'
+              : reading() === 'reading'
+                ? 'Reading the photo…'
+                : reading() === 'failed'
+                  ? 'The photo could not be read on this device. Fill in the details by hand.'
+                  : reading() === 'nothing' || filledNames().length === 0
+                    ? found().lines.length > 0
+                      ? 'Nothing certain in the photo. A close, straight-on photo of the label works best.'
+                      : 'No text found in the photo. A close, straight-on photo of the label works best.'
+                    : `Filled in from the photo: ${filledNames().join(', ')}. Check them.`}
+          </p>
+          <Show when={found().lines.length > 0 && reading() !== 'reading' && !filledNames().includes('name')}>
+            <p class="muted">Text on it. Tap one to use it as the name:</p>
+            <div class="chips">
+              <For each={found().lines}>
+                {(line) => (
+                  <button type="button" class="chip" onClick={() => setName(line.slice(0, MAX_NAME))}>
+                    {line}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+          <More>
+            <p>
+              The photo is read on this device and goes nowhere. The first time, the app downloads the reader, about 10
+              MB, from the same place the app itself came from.
+            </p>
+            <p>
+              It looks for a maker's name, a model number and what the tool is called, and gets some of them wrong.
+              Small, worn or shiny print is often missed: take the label close up and straight on. It only fills in
+              boxes you have left empty.
+            </p>
+          </More>
+        </div>
+      </Show>
       <label>
         Name
         <input name="name" value={name()} onInput={(e) => setName(e.currentTarget.value)} maxLength={MAX_NAME} required />

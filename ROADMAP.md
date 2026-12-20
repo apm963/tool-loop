@@ -17,7 +17,7 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 Hosting: live at https://toolloop.mazzy.xyz (S3 behind CloudFront, `infra/hosting.yaml`). Publish with `infra/deploy.sh`.
 
-Since the phases: category suggestions and filtering; make and model; change-aware backup reminders; a forward-compatible event format; single-code handovers; tool photos. Then: optional push notifications through a stateless relay (`docs/push-relay.md`), live at the official site. Then: private notes for loans to and from people who do not use ToolLoop, which become signed records if they join (decisions 60 and 61); asking for a lent tool back (decision 62).
+Since the phases: category suggestions and filtering; make and model; change-aware backup reminders; a forward-compatible event format; single-code handovers; tool photos. Then: optional push notifications through a stateless relay (`docs/push-relay.md`), live at the official site. Then: private notes for loans to and from people who do not use ToolLoop, which become signed records if they join (decisions 60 and 61); asking for a lent tool back (decision 62). Then: an optional on-device label reader that fills in a tool's details from a photo (decisions 63 to 65).
 
 ## Next
 
@@ -33,6 +33,7 @@ Since the phases: category suggestions and filtering; make and model; change-awa
 - Proof-of-possession tokens for the relay (decision 53).
 - Capping what a stranger could cost the host (decision 59): switching the relay off automatically when it is hammered, and a ceiling on website downloads.
 
+- Label reader: letting the user mark the label in the photo when it is too small or shiny to be found; recognising a tool from its shape when nothing is printed on it (decision 65).
 - Per-tool or per-circle visibility; leaving a circle or removing a member.
 - Keeping received requests (to borrow, or to have a tool back) in an inbox.
 - Sending a note's photo to its owner along with the claim.
@@ -42,6 +43,7 @@ Since the phases: category suggestions and filtering; make and model; change-awa
 ## To verify on real devices
 
 - Whether iOS Safari and the Home Screen app share storage.
+- The label reader on phones: whether it runs at all in iOS Safari, and how long a photo takes (4 to 10 seconds on a laptop).
 - Whether iOS grants persistent storage to the installed app.
 - Safe link length through WhatsApp and SMS.
 - Live sync between phones on different networks, including mobile data.

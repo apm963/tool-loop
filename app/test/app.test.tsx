@@ -6,7 +6,8 @@ import { toLink, type JoinLive, type LiveHandlers, type PushGateway, type PushTa
 import { render } from 'solid-js/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
-import { openSession, type Session, type SessionDeps } from '../src/session';
+import type { LabelSuggestion } from '../src/label/parse';
+import { openSession, type ReadLabel, type Session, type SessionDeps } from '../src/session';
 
 // jsdom has no image decoding or canvas, so the two functions that need them are replaced.
 vi.mock('../src/ui/thumbnail', () => ({
@@ -1150,5 +1151,112 @@ describe('asking for a tool back', () => {
     button('Return it').click();
     await seen('Return Ladder');
     expect(field<HTMLSelectElement>('to').selectedOptions[0]?.textContent).toBe('Alice (return)');
+  });
+});
+
+describe('reading a label', () => {
+  const pick = (name: string) => {
+    const input = field(name);
+    Object.defineProperty(input, 'files', { value: [new File([new Uint8Array(10)], 'IMG_0001.jpg')], configurable: true });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+
+  /** A reader that answers when told to, so the test can look at the form in between. */
+  function reader() {
+    const calls: { early(s: LabelSuggestion): void; finish(s: LabelSuggestion): void; fail(): void }[] = [];
+    const readLabel: ReadLabel = (_photo, onProgress) =>
+      new Promise((resolve, reject) => {
+        calls.push({ early: (s) => onProgress?.(s), finish: resolve, fail: () => reject(new Error('no WebAssembly')) });
+      });
+    return { calls, readLabel };
+  }
+
+  it('is not offered in a build without the reader', async () => {
+    await mount();
+    await onboard('Adam');
+    button('Add tool').click();
+    expect(document.querySelector('[name="label"]')).toBeNull();
+    expect(text()).not.toContain('can fill in the details');
+  });
+
+  it('fills in the empty boxes from a photo of the label, and says which', async () => {
+    const { calls, readLabel } = reader();
+    const { session } = await mount(new MemoryStore(), undefined, undefined, { readLabel });
+    await onboard('Adam');
+    button('Add tool').click();
+    expect(text()).toContain('A photo of the tool or its label can fill in the details below.');
+    type('make', 'My own make');
+    pick('label');
+    await seen('Reading the photo…');
+
+    // A first look, then a better one, which replaces its own earlier guess.
+    calls[0]!.early({ model: 'DCD78O', lines: [] });
+    expect(field('model').value).toBe('DCD78O');
+    calls[0]!.finish({
+      make: 'DeWalt',
+      model: 'DCD780',
+      category: 'Drills & drivers',
+      lines: ['TYPE 4', '20V MAX'],
+    });
+    await seen('Filled in from the photo: category, model. Check them.');
+    expect(field('name').value).toBe('');
+    expect(field('category').value).toBe('Drills & drivers');
+    expect(field('model').value).toBe('DCD780');
+    // What was typed stays.
+    expect(field('make').value).toBe('My own make');
+
+    // With no name found, anything else legible is one tap from being it.
+    expect(text()).toContain('Text on it');
+    button('20V MAX').click();
+    expect(field('name').value).toBe('20V MAX');
+
+    submit();
+    await vi.waitFor(() => expect(session.tools()).toHaveLength(1));
+    expect(session.tools()[0]).toMatchObject({ name: '20V MAX', make: 'My own make', model: 'DCD780', category: 'Drills & drivers' });
+  });
+
+  it('does not overwrite what the user changed after an early guess, and ignores a reading that was superseded', async () => {
+    const { calls, readLabel } = reader();
+    await mount(new MemoryStore(), undefined, undefined, { readLabel });
+    await onboard('Adam');
+    button('Add tool').click();
+    pick('label');
+    calls[0]!.early({ model: 'DCD78O', lines: [] });
+    type('model', 'DCD780 (mine)');
+    // A second photo is picked before the first has finished.
+    pick('label');
+    calls[0]!.finish({ model: 'WRONG', make: 'Wrong', lines: [] });
+    calls[1]!.finish({ model: 'DW621', make: 'DeWalt', lines: [] });
+    await seen('Filled in from the photo: make. Check them.');
+    expect(field('model').value).toBe('DCD780 (mine)');
+    expect(field('make').value).toBe('DeWalt');
+  });
+
+  it('reads the tool photo too, and says so plainly when it finds nothing or cannot run', async () => {
+    const { calls, readLabel } = reader();
+    await mount(new MemoryStore(), undefined, undefined, { readLabel });
+    await onboard('Adam');
+    button('Add tool').click();
+    // Picking the tool's own photo starts a reading as well as the crop step.
+    const original = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = (async () => ({ width: 800, height: 600, close() {} })) as unknown as typeof createImageBitmap;
+    try {
+      pick('photo');
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      button('Cancel').click();
+    } finally {
+      globalThis.createImageBitmap = original;
+    }
+    calls[0]!.finish({ lines: [] });
+    await seen('No text found in the photo.');
+
+    pick('label');
+    calls[1]!.finish({ lines: ['MADE IN CHINA'] });
+    await seen('Nothing certain in the photo.');
+    expect(button('MADE IN CHINA')).toBeTruthy();
+
+    pick('label');
+    calls[2]!.fail();
+    await seen('The photo could not be read on this device.');
   });
 });

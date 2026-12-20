@@ -3,6 +3,7 @@ import { execSync } from 'node:child_process';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import solid from 'vite-plugin-solid';
 import { LIVE_RELAYS } from '../transport/src/relays.ts';
+import { labelReaderModels } from './build/label-reader.ts';
 import { serviceWorker } from './build/service-worker.ts';
 
 /**
@@ -11,9 +12,11 @@ import { serviceWorker } from './build/service-worker.ts';
  * no outbound requests except to the named live-sync relays, which are only
  * contacted if the user turns live sync on.
  */
-const csp = (relayOrigin: string | null) => [
+const csp = (relayOrigin: string | null, labelReader: boolean) => [
   "default-src 'self'",
-  "script-src 'self'",
+  // The label reader's models run as WebAssembly, which needs saying so. It lets the
+  // app's own scripts compile WebAssembly; it does not let anything else in.
+  `script-src 'self'${labelReader ? " 'wasm-unsafe-eval'" : ''}`,
   "style-src 'self'",
   "img-src 'self' data: blob:",
   // The notification relay appears only in builds configured with one.
@@ -29,12 +32,12 @@ const csp = (relayOrigin: string | null) => [
 ].join('; ');
 
 /** Build only: Vite's dev server relies on inline scripts and styles for hot reload. */
-function contentSecurityPolicy(relayOrigin: string | null): Plugin {
+function contentSecurityPolicy(relayOrigin: string | null, labelReader: boolean): Plugin {
   return {
     name: 'toolloop-csp',
     apply: 'build',
     transformIndexHtml: () => [
-      { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: csp(relayOrigin) }, injectTo: 'head-prepend' },
+      { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: csp(relayOrigin, labelReader) }, injectTo: 'head-prepend' },
     ],
   };
 }
@@ -50,14 +53,23 @@ function appVersion(): string {
 }
 
 export default defineConfig(({ mode, command }) => {
-  const relayUrl = loadEnv(mode, process.cwd(), 'VITE_').VITE_PUSH_RELAY_URL;
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  const relayUrl = env.VITE_PUSH_RELAY_URL;
+  const labelReader = Boolean(env.VITE_LABEL_READER);
   const relayOrigin = relayUrl ? new URL(relayUrl).origin : null;
   return {
     define: { __APP_VERSION__: JSON.stringify(command === 'build' ? appVersion() : 'dev') },
     // Relative URLs, so the build works from a GitHub Pages sub-path without configuration.
     base: './',
-    plugins: [solid(), ...(mode === 'test' ? [] : [contentSecurityPolicy(relayOrigin), serviceWorker()])],
+    plugins: [
+      solid(),
+      ...(mode === 'test' ? [] : [contentSecurityPolicy(relayOrigin, labelReader), serviceWorker()]),
+      ...(labelReader && mode !== 'test' ? [labelReaderModels()] : []),
+    ],
     build: { target: 'es2022' },
+    worker: { format: 'es' as const },
+    // The build of ONNX Runtime without its GPU back ends, which the reader does not use and which double its size.
+    resolve: { alias: { 'onnxruntime-web': 'onnxruntime-web/wasm' } },
     test: {
       environment: 'jsdom',
       include: ['test/**/*.test.{ts,tsx}'],

@@ -21,6 +21,13 @@ declare const __CACHE_VERSION__: string;
 
 const PREFIX = 'toolloop-';
 const CACHE = PREFIX + __CACHE_VERSION__;
+/**
+ * Large optional files (the label reader's models and its WebAssembly runtime)
+ * are not fetched at install. They are kept the first time they are used, in a
+ * cache of their own that outlives app updates, since they change far less often.
+ */
+const EXTRAS = 'label-reader-1';
+const isExtra = (url: URL) => /\/ocr\/|\.wasm$/.test(url.pathname);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -42,7 +49,20 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (isExtra(url)) {
+    event.respondWith(
+      caches.open(EXTRAS).then(async (cache) => {
+        const hit = await cache.match(request);
+        if (hit) return hit;
+        const response = await fetch(request);
+        if (response.ok) void cache.put(request, response.clone());
+        return response;
+      }),
+    );
+    return;
+  }
   event.respondWith(
     caches.open(CACHE).then(async (cache) => {
       const hit = await cache.match(request, { ignoreSearch: true });

@@ -420,3 +420,51 @@ The photo is not sent with a claim: it would not fit a code, and the owner can a
 Adam asked whether a lender could ask for a tool back from within the app. They could not: the owner could only mark it as back unilaterally. Now the owner, or anyone the tool passed through on its way to whoever has it, can send "Ask for it back" with an optional message. The holder sees who is asking, and a button that opens the return already addressed to them. With notifications on, it arrives as one.
 
 It is the same signed message as a borrow request, with no change to the format. Which of the two it is follows from the records: from someone who lent the tool to the person now holding it, it is a request to return it. A version from before this shows it as a request to borrow, with the message intact. Like a borrow request it is only a message. Nothing is recorded until the tool is handed back, and received requests are not kept (see the roadmap).
+
+## 63. An optional label reader, on the device, behind a build flag (2026-12-19)
+
+Adam asked whether typing in a tool's details could be made much easier without a server doing the work. It can: the app reads the text in a photo of the tool or its nameplate and fills in what it recognises. Nothing is uploaded.
+
+**The engine** is PaddleOCR's PP-OCRv6 "tiny" models (Apache-2.0) on ONNX Runtime's WebAssembly build, through the `ppu-paddle-ocr` library. Chosen by trying the candidates on real photos:
+
+- Tesseract, the usual choice in a browser, is built for scanned pages. On photos of tools it returned noise.
+- The "small" PaddleOCR models are five times the download, three times slower, and read these photos no better (on some, worse).
+- The tiny models are about 6 MB and take a few tenths of a second per pass on a laptop.
+
+**Why a flag** (`VITE_LABEL_READER`), when it needs no server and so would work in every copy: it brings in two dependencies that have had none of the scrutiny the cryptographic ones have, into an app whose storage holds a private key, and it needs a loosening of the security policy (`'wasm-unsafe-eval'`, so WebAssembly may be compiled). The default build stays as it was. The official site turns it on. `ppu-paddle-ocr` is pinned to a release more than a week old (6.11.0), as decision 1 does for new releases.
+
+**Containing it.** Three things were needed, the second found only by watching what the built app fetched:
+
+- The models are not in npm. The build downloads them once and refuses any file whose hash differs from the one recorded in `app/build/label-reader.ts`.
+- Left alone, the runtime fetched its WebAssembly from a public CDN, and the security policy did not stop it. A worker loaded from a file is governed only by headers sent with that file, and a static site sends its policy in the page. The runtime is now served from the app's own address, and the worker is started from a blob that imports the real script, which makes it inherit the page's policy. Checked in a browser: the worker can reach nothing outside the app's address.
+- The reader, its runtime and its models (about 10 MB compressed) are fetched the first time someone uses it, never at install, and kept in a cache of their own that app updates do not clear.
+
+## 64. How a photo is read (2026-12-19)
+
+Tuned on 24 photos Adam took of his own tools, in a house and a garage, in ordinary light: whole tools, nameplates, packaging, some sideways, some worn.
+
+One pass over the whole photo was not enough. Print large enough to read at a glance and the small print of a nameplate need different magnifications, and a label photographed sideways reads as nothing, or worse, as confident nonsense. So:
+
+1. **A quick look** at the photo shrunk to 1000 pixels, turned each of four ways. Whichever way yields the most legible text is taken as upright. This also reads large print.
+2. **A close look** at the full photo (up to 4000 pixels) cut into four overlapping tiles, that way up. Text cut by a tile's edge is dropped, since the neighbouring tile has it whole.
+3. If the quick look found nothing, the close look is tried upright, then sideways each way, and the result that makes most sense as a label wins: one with a maker's name or a word like "blower" in it, not merely the most characters.
+
+Photos are shrunk by halves. Shrinking a 12-megapixel photo in one step skips most of its pixels and destroyed small print in testing.
+
+**What is made of the text** is rules, not a model (`app/src/label/parse.ts`), because the labels turned out to say more than expected: most name the tool in words ("CORDLESS DRILL DRIVER", "2 HP ROUTER"), which gives the name and, from a table, the category.
+
+- **Make:** a list of about seventy makers, matched through one misread letter and inside web addresses; failing that, a web address, or a word in clear capitals that the label repeats or prints large.
+- **Model:** a word of letters and digits in a short line, preferring one announced as "MOD" or "ITEM". Most of the rules say what is *not* a model: voltages, serial numbers, standards, postcodes.
+- **Name:** the most prominent short line made mostly of words tools are called by.
+
+It only fills boxes the user has left empty, says which it filled, and offers the rest of what it read when it found no name. Where it is unsure it offers nothing: a wrong guess has to be noticed and removed, which is worse than an empty box.
+
+**Result on those 24:** something useful for 21. Of the labels' 21 makers it found 19, of 15 model numbers 14, of 14 names 11, with no wrong values. One photo had nothing to find; two defeated it (outline lettering on a translucent bottle, and a small glossy plate). These are the photos the rules were written against, so the figures are a ceiling, not a forecast. The text read from each is kept as a test fixture (`app/test/fixtures/labels.json`); the photos are not in the repository.
+
+Time: 4 to 10 seconds a photo on a laptop. Not measured on a phone.
+
+## 65. What the label reader does not do (2026-12-19)
+
+- **Look up barcodes.** Reading one on the device is easy and yields only a number. Turning it into a product needs a database someone hosts, who would learn what each user owns. Barcodes are also mostly on packaging, not tools.
+- **Recognise a tool by its shape.** The small image classifiers that fit in a browser know a handful of tools. Models that would do it well are tens to hundreds of megabytes and were not tried. Since most labels name the tool anyway, reading turned out to cover much of this.
+- **Use the phone's own text scanner.** Recent iPhones and Android keyboards can scan text into any text box, with nothing for the app to do. That is one field at a time and depends on the phone, but it is there for anyone whose copy has no reader.

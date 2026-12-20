@@ -61,6 +61,7 @@ import {
 } from '@toolloop/storage';
 import { frameCount, HANDOVER_FRAME_BYTES, MAX_PUSH_BYTES, type JoinLive, type PushGateway } from '@toolloop/transport';
 import { categoryKey, categoryLabels, tidyCategory } from './categories';
+import type { LabelSuggestion } from './label/parse';
 import { startLive, type LiveSync } from './live';
 import { createSignal, type Accessor } from 'solid-js';
 
@@ -158,6 +159,9 @@ export type Incoming =
     }
   | { kind: 'error'; message: string };
 
+/** `onProgress` is given early guesses while a slow device is still reading. */
+export type ReadLabel = (photo: Blob, onProgress?: (early: LabelSuggestion) => void) => Promise<LabelSuggestion>;
+
 export interface SessionDeps {
   now(): number;
   checkPersistence(): Promise<Persistence>;
@@ -173,6 +177,11 @@ export interface SessionDeps {
   push?: PushGateway;
   /** The relay's host name, for telling the user where their notifications pass through. */
   relayHost?: string;
+  /**
+   * Reads the text on a tool in a photo and guesses its details, on this
+   * device. Present only in a build made with the label reader.
+   */
+  readLabel?: ReadLabel;
   /** Turns image bytes into something an <img> can show. Defaults to a browser object URL. */
   objectUrl?(bytes: Uint8Array, type: string): string;
 }
@@ -217,6 +226,8 @@ export interface Session {
    * Nobody else's app sees these.
    */
   borrowedNotes: Accessor<BorrowedNote[]>;
+  /** Reads a tool's details off a photo of it, or null in a build without the label reader. */
+  readLabel: ReadLabel | null;
   /** Stored events that failed verification on load and were ignored. */
   skippedEvents: number;
 
@@ -516,6 +527,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
         .sort((a, b) => byName(a.owner, b.owner));
     }),
     relayHost: deps.push ? (deps.relayHost ?? 'a relay') : null,
+    readLabel: deps.readLabel ?? null,
     notifications: derived(() => ({
       available: deps.push !== undefined,
       supported: deps.push?.supported() ?? false,

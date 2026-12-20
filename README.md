@@ -21,6 +21,7 @@ Keep track of who has borrowed whose tools, among friends. No accounts, no ads, 
 - **Requests.** Ask an owner for a tool from the catalog; it opens on their side as a ready-to-send loan. Lent something out and need it? Ask for it back the same way.
 - **Friends who are not on ToolLoop.** Note down what you have borrowed from them, or lent to them. Notes are private to your device. If they join later, a note can become a proper record, signed by both of you.
 - **Backup and moving phones.** An encrypted backup file restores everything on a new device.
+- **Reading the label (optional).** Photograph a tool or its nameplate and the app fills in the make, model, name and category where it can read them. The photo is read on your device and goes nowhere. Available on the official site.
 - **Notifications (optional).** Hear about it when someone hands you a tool, accepts yours, or asks to borrow one, even with the app closed. Available on the official site; see below for what it involves.
 - **Live sync (optional).** Members who are online at the same time stay in step automatically, with no codes to scan. Setup recommends it and lets you decline.
 
@@ -95,6 +96,8 @@ The build is plain static files and runs from any HTTPS host. Two things to know
 - **HTTPS is required** for the camera, offline support and installation.
 
 `infra/hosting.yaml` is a CloudFormation template for a private S3 bucket behind CloudFront, and `infra/deploy.sh` publishes to it. Neither is needed for other hosts.
+
+**The label reader is off unless you ask for it.** Build with `VITE_LABEL_READER=1` to include it. That adds two dependencies this project has not vetted as it has the rest (Microsoft's ONNX Runtime and a small OCR library), downloads three model files at build time, checked against hashes recorded in `app/build/label-reader.ts`, and adds about 21 MB to what you host (about 10 MB if your host compresses it). People only download it if they use the feature. It needs no server: everything runs in the browser.
 
 **Your copy is entirely peer-to-peer unless you choose otherwise.** `npm run build` produces an app with no notification feature that contacts no server of yours. To offer notifications, deploy a relay (`infra/deploy-relay.sh`, or run `relay/src` anywhere that can serve HTTPS) and build with `VITE_PUSH_RELAY_URL` set to its address. The app's wording and security policy follow that setting. Pass `ALERT_EMAIL` to the relay's deploy script to be emailed if it gets unusually busy or starts to cost money.
 

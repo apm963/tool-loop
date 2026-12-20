@@ -23,6 +23,10 @@ try {
     ...('RTCPeerConnection' in globalThis ? { joinLive: joinTrystero } : {}),
     // Set at build time. Without it this is the purely peer-to-peer app, with no notifications.
     ...(relayUrl ? { push: webPushGateway(relayUrl), relayHost: new URL(relayUrl).host } : {}),
+    // Set at build time too. The reader and its models are fetched only when first used.
+    ...(import.meta.env.VITE_LABEL_READER
+      ? { readLabel: async (photo, onProgress) => (await import('./label')).readLabel(photo, onProgress) }
+      : {}),
   });
   render(() => <App session={session} {...(initialMessage ? { initialMessage } : {})} />, root);
 } catch (error) {

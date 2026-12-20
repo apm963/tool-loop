@@ -606,3 +606,21 @@ details.learn > div {
 .notice details.learn > div {
   color: inherit;
 }
+
+.reader {
+  margin: 0.25rem 0 0.75rem;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.35rem 0;
+}
+
+button.chip {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.85rem;
+  border-radius: 999px;
+  text-align: left;
+}
