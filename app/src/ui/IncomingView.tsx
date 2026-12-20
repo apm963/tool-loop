@@ -1,5 +1,5 @@
 import type { PublicKey, ToolId } from '@toolloop/core';
-import { createEffect, createSignal, Match, Show, Switch } from 'solid-js';
+import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
 import type { Incoming, Person, Session } from '../session';
 import { formatDate } from './format';
 import { Photo } from './Photo';
@@ -26,6 +26,10 @@ export function IncomingView(props: {
   } | null>(null);
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
+  /** For an offer: which of this user's private notes it replaces. Undefined until they choose. */
+  const [replaces, setReplaces] = createSignal<string>();
+  /** For a claim: which tool already listed it is about, or '' for a new one. */
+  const [existing, setExisting] = createSignal('');
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -36,6 +40,24 @@ export function IncomingView(props: {
       setError(e instanceof Error ? e.message : String(e));
     }
     setBusy(false);
+  };
+
+  type Offer = Extract<Incoming, { kind: 'offer' }>;
+  /** Private notes this offer could be the proper record of: ones sent to the giver, about a tool of theirs. */
+  const candidates = (offer: Offer) =>
+    !offer.tool || offer.tool.owner === offer.from.publicKey ? props.session.notesFrom(offer.from.publicKey) : [];
+  /** The note to remove on accepting: the user's choice, else the obvious match, else none. */
+  const replaced = (offer: Offer): string => {
+    const choice = replaces();
+    if (choice !== undefined) return choice;
+    const notes = candidates(offer);
+    const same = notes.find((note) => note.details.name.toLowerCase() === offer.name.toLowerCase());
+    return (same ?? (notes.length === 1 ? notes[0] : undefined))?.id ?? '';
+  };
+  /** This user's own tools that the records show at home: what a claim could be about. */
+  const atHome = () => {
+    const me = props.session.profile()?.publicKey;
+    return props.session.tools().filter((tool) => tool.status === 'home' && tool.current?.holder === me);
   };
 
   const Done = () => (
@@ -127,6 +149,23 @@ export function IncomingView(props: {
                         : 'You may not lend it on to others.'}
                     </p>
                   </Show>
+                  <Show when={candidates(incoming()).length > 0}>
+                    <label>
+                      Is this something you noted as borrowed?
+                      <select name="note" onChange={(e) => setReplaces(e.currentTarget.value)}>
+                        <option value="" selected={replaced(incoming()) === ''}>
+                          No, keep my notes
+                        </option>
+                        <For each={candidates(incoming())}>
+                          {(note) => (
+                            <option value={note.id} selected={replaced(incoming()) === note.id}>
+                              Yes: {note.details.name}, from {note.person}. Remove that note
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                    </label>
+                  </Show>
                   <Show when={incoming().provisional} fallback={<p>Accepting records that you now have it.</p>}>
                     <div class="notice">
                       <strong>Accepting on {incoming().from.name}'s word.</strong>
@@ -147,7 +186,9 @@ export function IncomingView(props: {
                       disabled={busy()}
                       onClick={() =>
                         run(async () => {
+                          const note = replaced(incoming());
                           const message = await props.session.accept(incoming().toolId, incoming().offer.id);
+                          if (note) await props.session.removeNote(note);
                           setReply({
                             message,
                             handover: true,
@@ -200,7 +241,9 @@ export function IncomingView(props: {
             <Match when={props.incoming.kind === 'request' && props.incoming}>
               {(incoming) => (
                 <>
-                  <h1>{incoming().from.name} would like to borrow</h1>
+                  <h1>
+                    {incoming().from.name} would like {incoming().back ? 'back' : 'to borrow'}
+                  </h1>
                   <p class="big">{incoming().tool?.name ?? 'a tool this device does not know'}</p>
                   <Show when={incoming().request.note}>
                     <blockquote>{incoming().request.note}</blockquote>
@@ -209,6 +252,13 @@ export function IncomingView(props: {
                     <button type="button" onClick={() => props.onDone()}>
                       Close
                     </button>
+                    <Show when={incoming().back && incoming().tool}>
+                      {(tool) => (
+                        <button type="button" class="primary" onClick={() => props.onLend(tool().tool, incoming().from.publicKey)}>
+                          Return it
+                        </button>
+                      )}
+                    </Show>
                     <Show when={incoming().tool?.owner === props.session.profile()?.publicKey && incoming().tool}>
                       {(tool) => (
                         <button type="button" class="primary" onClick={() => props.onLend(tool().tool, incoming().from.publicKey)}>
@@ -216,6 +266,64 @@ export function IncomingView(props: {
                         </button>
                       )}
                     </Show>
+                  </div>
+                </>
+              )}
+            </Match>
+
+            <Match when={props.incoming.kind === 'claim' && props.incoming}>
+              {(incoming) => (
+                <>
+                  <h1>{incoming().from.name} says they have your</h1>
+                  <p class="big">{incoming().claim.name}</p>
+                  <Show when={incoming().claim.make || incoming().claim.model}>
+                    <p class="category">{[incoming().claim.make, incoming().claim.model].filter(Boolean).join(' ')}</p>
+                  </Show>
+                  <Show when={incoming().claim.notes}>
+                    <blockquote>{incoming().claim.notes}</blockquote>
+                  </Show>
+                  <p>
+                    Borrowed on {formatDate(incoming().claim.since)}
+                    {incoming().claim.due === undefined ? '' : `, due back ${formatDate(incoming().claim.due!)}`}.
+                  </p>
+                  <p>
+                    If that is right, confirming puts it on your list of tools and offers it to {incoming().from.name}{' '}
+                    as a loan. Nothing is recorded as lent until they accept.
+                  </p>
+                  <Show when={atHome().length > 0}>
+                    <label>
+                      Which tool is it?
+                      <select name="existing" onChange={(e) => setExisting(e.currentTarget.value)}>
+                        <option value="">One not on my list yet: add it</option>
+                        <For each={atHome()}>{(tool) => <option value={tool.tool}>{tool.name}</option>}</For>
+                      </select>
+                    </label>
+                  </Show>
+                  <div class="actions">
+                    <button type="button" onClick={() => props.onDone()}>
+                      Not mine
+                    </button>
+                    <button
+                      type="button"
+                      class="primary"
+                      disabled={busy()}
+                      onClick={() =>
+                        run(async () => {
+                          const chosen = atHome().find((tool) => tool.tool === existing());
+                          const { message } = await props.session.confirmClaim(incoming().claim, chosen?.tool);
+                          setReply({
+                            message,
+                            handover: true,
+                            to: incoming().from,
+                            hint: `Confirmed. Show this to ${incoming().from.name} so they can accept. Their app will then show a code: scan it to finish.`,
+                            fileName: 'toolloop-handover',
+                            scanNext: 'Scan their confirmation',
+                          });
+                        })
+                      }
+                    >
+                      Confirm and offer it
+                    </button>
                   </div>
                 </>
               )}

@@ -127,7 +127,7 @@ export function updateTool(
 export function offerTransfer(
   identity: Identity,
   view: ToolView,
-  params: { to: PublicKey; due?: number; allowReshare?: boolean },
+  params: { to: PublicKey; due?: number; since?: number; allowReshare?: boolean },
   now: number,
 ): SignedEvent<TransferOffer> {
   const current = unforked(view);
@@ -140,6 +140,7 @@ export function offerTransfer(
     to: params.to,
     allowReshare: params.allowReshare ?? false,
     ...(params.due !== undefined ? { due: params.due } : {}),
+    ...(params.since !== undefined ? { since: params.since } : {}),
   };
   const reason = validateOffer(current, view.owner, event);
   if (reason) throw new AuthoringError(reason);

@@ -912,3 +912,243 @@ describe('circles and lending', () => {
     await seen('does not contain a ToolLoop link');
   });
 });
+
+/** Puts a friend in a new circle with the mounted user, both knowing of each other. */
+async function befriend(me: Session, name: string) {
+  const circle = me.circles()[0]?.id ?? (await me.createCircle('Elm Street'));
+  const other = await friend(name);
+  const invite = await other.receive(me.inviteMessage(circle));
+  if (invite.kind !== 'invite') throw new Error('expected invite');
+  await other.join(invite.invite);
+  const reply = await me.receive(other.syncMessage(circle));
+  if (reply.kind === 'synced' && reply.reply) await other.receive(reply.reply);
+  return other;
+}
+
+describe('people who are not on ToolLoop', () => {
+  it('notes a borrowed tool, privately, and removes the note when it goes back', async () => {
+    const { session: me, store } = await mount();
+    await onboard('Adam');
+    expect(text()).toContain('Borrowed from someone who is not on ToolLoop?');
+    button('Note a borrowed tool').click();
+    await seen('Only you can see it');
+    type('name', 'Ladder');
+    type('person', 'Carol next door');
+    type('due', '2020-01-31');
+    submit();
+    await seen('From Carol next door, not on ToolLoop');
+    expect(text()).toMatch(/Your note, due [^,]*31[^,]*,? 2020/);
+    expect(text()).toContain('Overdue');
+    expect(await store.loadEvents()).toHaveLength(1); // only the profile: nothing signed about the ladder
+
+    button('Ladder').click();
+    await seen('Only you can see this.');
+    expect(text()).toContain('Borrowed from Carol next door on');
+    // Closed until asked for, like the rest of the detail.
+    expect(document.querySelector('details.learn')?.hasAttribute('open')).toBe(false);
+
+    button('Edit note').click();
+    expect(field('person').value).toBe('Carol next door');
+    expect(document.querySelector('[name="listing"]')).toBeNull();
+    type('name', 'Tall ladder');
+    submit();
+    await seen('Tall ladder');
+
+    // Nobody to send it to yet.
+    button('Carol next door uses ToolLoop now').click();
+    await seen('invite them to a circle');
+    button('Back').click();
+
+    button('I gave it back').click();
+    button('Remove this note for good').click();
+    await seen('Borrowed from someone who is not on ToolLoop?');
+    expect(me.borrowedNotes()).toEqual([]);
+  });
+
+  it('sends a note to its owner once they have joined, and replaces it with their offer', async () => {
+    const { session: me } = await mount();
+    await onboard('Adam');
+    const carol = await befriend(me, 'Carol');
+    const id = await me.saveBorrowedNote({ person: 'Carol next door', details: { name: 'Ladder' }, since: 1_600_000_000_000 });
+
+    button('Ladder').click();
+    button('Carol next door uses ToolLoop now').click();
+    await seen('Carol next door is');
+    expect(field<HTMLSelectElement>('to').selectedOptions[0]?.textContent).toBe('Carol');
+    submit();
+    await seen('Send this to Carol');
+    expect(document.querySelector('.qr svg')).toBeTruthy();
+    button('Done').click();
+    await seen('Sent to Carol to confirm');
+
+    // Carol confirms on her phone; her offer comes back.
+    const claim = await carol.receive(await me.claimMessage(id, carol.profile()!.publicKey));
+    if (claim.kind !== 'claim') throw new Error('expected a claim');
+    const { message } = await carol.confirmClaim(claim.claim);
+    await pasteLink(message);
+    await seen('Carol is handing you');
+    expect(text()).toContain('Is this something you noted as borrowed?');
+    expect(field<HTMLSelectElement>('note').value).toBe(id);
+    button('Accept').click();
+    await seen('Accepted. Show this to Carol');
+    button('Done').click();
+    await seen('From Carol');
+    expect(me.borrowedNotes()).toEqual([]);
+    expect(me.borrowed().map((t) => t.name)).toEqual(['Ladder']);
+    button('Ladder').click();
+    await seen(/Carol lent it to you \(they say since [^)]*2020\)/);
+  });
+
+  it('keeps the note if the offer is said not to be about it', async () => {
+    const { session: me } = await mount();
+    await onboard('Adam');
+    const carol = await befriend(me, 'Carol');
+    const id = await me.saveBorrowedNote({ person: 'Carol', details: { name: 'Ladder' }, since: 1_600_000_000_000 });
+    await me.claimMessage(id, carol.profile()!.publicKey);
+    await carol.addTool({ name: 'Wheelbarrow' });
+    await pasteLink(await carol.offer(carol.tools()[0]!.tool, me.profile()!.publicKey));
+    await seen('Carol is handing you');
+    // The one note sent to Carol is suggested; the user says otherwise.
+    choose('note', '');
+    button('Accept').click();
+    await seen('Accepted');
+    expect(me.borrowedNotes()).toHaveLength(1);
+  });
+
+  it('confirms someone else\'s note about one of your tools, as a new tool or one already listed', async () => {
+    const { session: me } = await mount();
+    await onboard('Carol');
+    await me.addTool({ name: 'Extension ladder' });
+    const alice = await befriend(me, 'Alice');
+    const id = await alice.saveBorrowedNote({
+      person: 'Carol',
+      details: { name: 'Ladder', make: 'Werner', notes: 'The tall one' },
+      since: 1_600_000_000_000,
+      due: 1_800_000_000_000,
+    });
+    const message = await alice.claimMessage(id, me.profile()!.publicKey);
+
+    await pasteLink(message);
+    await seen('Alice says they have your');
+    expect(text()).toContain('Werner');
+    expect(text()).toContain('The tall one');
+    expect(text()).toMatch(/Borrowed on [^.]*2020, due back/);
+    expect(field<HTMLSelectElement>('existing').options).toHaveLength(2);
+    button('Confirm and offer it').click();
+    await seen('Confirmed. Show this to Alice');
+    button('Done').click();
+    expect(me.tools().map((t) => t.name)).toEqual(['Extension ladder', 'Ladder']);
+
+    // Again, this time saying it is the one already listed.
+    const listed = me.tools()[0]!.tool;
+    await pasteLink(await alice.claimMessage(id, me.profile()!.publicKey));
+    await seen('Alice says they have your');
+    choose('existing', listed);
+    button('Confirm and offer it').click();
+    await seen('Confirmed');
+    expect(me.tools()).toHaveLength(2);
+    expect(me.tool(listed)?.current?.pendingOffers).toHaveLength(1);
+  });
+
+  it('notes a loan of your own tool, and records it properly once they join', async () => {
+    const { session: me } = await mount();
+    await onboard('Adam');
+    await me.addTool({ name: 'Drill' });
+    button('My tools').click();
+    button('Drill').click();
+    button('Lent to someone not on ToolLoop').click();
+    await seen('Note a loan of Drill');
+    type('person', 'Dave');
+    type('since', '2020-09-13');
+    expect(field('pause').checked).toBe(true);
+    submit();
+    await seen(/You noted this as lent to Dave on [^.]*13[^.]*2020\./);
+    expect(text()).toContain('With Dave (your note)');
+    expect(me.tools()[0]?.listing).toBe('paused');
+    expect(() => button('Lent to someone not on ToolLoop')).toThrow();
+
+    // Dave joins. Lending it to him properly offers to say when it really began.
+    const dave = await befriend(me, 'Dave');
+    button('Lend this').click();
+    expect(field('fromNote').checked).toBe(true);
+    expect(text()).toMatch(/This is Dave, who has had it since [^.]*13[^.]*2020/);
+    submit();
+    await seen('Ask Dave to scan this');
+    const drill = me.tools()[0]!.tool;
+    const offer = await dave.receive(me.offerMessage(drill, me.tool(drill)!.current!.pendingOffers[0]!.id));
+    if (offer.kind !== 'offer') throw new Error('expected an offer');
+    await me.receive(await dave.accept(drill, offer.offer.id));
+    button('Done').click();
+    await seen(/You lent it to Dave \(they say since [^)]*13[^)]*2020\)/);
+    expect(text()).not.toContain('You noted this');
+    expect(me.lentNote(drill)).toBeNull();
+    expect(me.tools()[0]?.listing).toBe('listed');
+  });
+
+  it('removes the note of a loan when the tool comes back', async () => {
+    const { session: me } = await mount();
+    await onboard('Adam');
+    await me.addTool({ name: 'Drill' });
+    await me.noteLent(me.tools()[0]!.tool, { person: 'Dave', since: 1_600_000_000_000, pause: true });
+    button('My tools').click();
+    await seen('With Dave');
+    button('Drill').click();
+    button('It is back: remove note').click();
+    await seen('Lent to someone not on ToolLoop');
+    expect(text()).toContain('At home');
+    expect(me.tools()[0]?.listing).toBe('listed');
+  });
+});
+
+describe('asking for a tool back', () => {
+  async function lentTo(me: Session, name: string) {
+    await me.addTool({ name: 'Drill' });
+    const other = await befriend(me, name);
+    const drill = me.tools()[0]!.tool;
+    const offer = await other.receive(await me.offer(drill, other.profile()!.publicKey));
+    if (offer.kind !== 'offer') throw new Error('expected an offer');
+    await me.receive(await other.accept(drill, offer.offer.id));
+    return { other, drill };
+  }
+
+  it('lets the owner write to whoever has the tool', async () => {
+    const { session: me } = await mount();
+    await onboard('Adam');
+    const { other: bob } = await lentTo(me, 'Bob');
+    button('My tools').click();
+    button('Drill').click();
+    button('Ask for it back').click();
+    await seen('Ask for Drill back');
+    expect(text()).toContain('Message to Bob');
+    type('note', 'Need it Saturday');
+    submit();
+    await seen('the record changes when they hand the tool back');
+    expect(document.querySelector('.qr svg')).toBeTruthy();
+    void bob;
+  });
+
+  it('shows the borrower the request with a way straight to returning it', async () => {
+    const alice = await friend('Alice');
+    await alice.addTool({ name: 'Ladder' });
+    const ladder = alice.tools()[0]!.tool;
+    const circle = await alice.createCircle('Elm Street');
+    const { session: me } = await mount();
+    await onboard('Bob');
+    const invite = await me.receive(alice.inviteMessage(circle));
+    if (invite.kind !== 'invite') throw new Error('expected invite');
+    await me.join(invite.invite);
+    const reply = await alice.receive(me.syncMessage(circle));
+    if (reply.kind === 'synced' && reply.reply) await me.receive(reply.reply);
+    const offer = await me.receive(await alice.offer(ladder, me.profile()!.publicKey));
+    if (offer.kind !== 'offer') throw new Error('expected an offer');
+    await alice.receive(await me.accept(ladder, offer.offer.id));
+
+    await pasteLink(alice.recallMessage(ladder, 'Need it Saturday'));
+    await seen('Alice would like back');
+    expect(text()).toContain('Need it Saturday');
+    expect(() => button('Lend it to them')).toThrow();
+    button('Return it').click();
+    await seen('Return Ladder');
+    expect(field<HTMLSelectElement>('to').selectedOptions[0]?.textContent).toBe('Alice (return)');
+  });
+});

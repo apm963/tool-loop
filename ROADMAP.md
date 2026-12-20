@@ -17,7 +17,7 @@ Reasons for the choices here are in `DECISIONS.md`.
 
 Hosting: live at https://toolloop.mazzy.xyz (S3 behind CloudFront, `infra/hosting.yaml`). Publish with `infra/deploy.sh`.
 
-Since the phases: category suggestions and filtering; make and model; change-aware backup reminders; a forward-compatible event format; single-code handovers; tool photos. Then: optional push notifications through a stateless relay (`docs/push-relay.md`), live at the official site.
+Since the phases: category suggestions and filtering; make and model; change-aware backup reminders; a forward-compatible event format; single-code handovers; tool photos. Then: optional push notifications through a stateless relay (`docs/push-relay.md`), live at the official site. Then: private notes for loans to and from people who do not use ToolLoop, which become signed records if they join (decisions 60 and 61); asking for a lent tool back (decision 62).
 
 ## Next
 
@@ -34,7 +34,8 @@ Since the phases: category suggestions and filtering; make and model; change-awa
 - Capping what a stranger could cost the host (decision 59): switching the relay off automatically when it is hammered, and a ceiling on website downloads.
 
 - Per-tool or per-circle visibility; leaving a circle or removing a member.
-- Keeping received borrow requests in an inbox.
+- Keeping received requests (to borrow, or to have a tool back) in an inbox.
+- Sending a note's photo to its owner along with the claim.
 - Editing the display name.
 - Multiple devices per identity.
 

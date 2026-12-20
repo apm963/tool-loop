@@ -5,7 +5,7 @@ import { decodeCanonical, encodeCanonical } from './codec';
 import { seal, unseal } from './envelope';
 import type { CircleId, EventId, PublicKey, SignedEvent, ToolId } from './events';
 import type { Identity } from './identity';
-import { MAX_DISPLAY_NAME } from './schema';
+import { MAX_CATEGORY, MAX_DISPLAY_NAME, MAX_MAKE, MAX_MODEL, MAX_NAME, MAX_NOTES } from './schema';
 import { encodeSigned, openEvent, signBytes, verifyBytes } from './sign';
 
 /**
@@ -28,6 +28,7 @@ const MAX_LABEL = 100;
 
 const BUNDLE_CONTEXT = utf8ToBytes('toolloop/v1/bundle');
 const REQUEST_DOMAIN = utf8ToBytes('toolloop/v1/request');
+const CLAIM_DOMAIN = utf8ToBytes('toolloop/v1/claim');
 const MAX_NOTE = 280;
 
 export interface Invite {
@@ -46,6 +47,28 @@ export interface BorrowRequest {
   note?: string;
 }
 
+/**
+ * "I have this of yours." Sent by someone who noted down, privately, a tool
+ * they borrowed from a person who was not using ToolLoop at the time, once
+ * that person is. Like a borrow request it is a signed message, not a log
+ * event: nothing is recorded unless the owner answers by adding the tool and
+ * offering it, which the sender then accepts in the usual way.
+ */
+export interface LoanClaim {
+  from: PublicKey;
+  /** The one person this is addressed to, so it means nothing to anyone else. */
+  to: PublicKey;
+  ts: number;
+  name: string;
+  category?: string;
+  make?: string;
+  model?: string;
+  notes?: string;
+  /** When the sender says they took the tool. */
+  since: number;
+  due?: number;
+}
+
 export interface Bundle {
   kind: 'bundle';
   circle: CircleId;
@@ -53,6 +76,7 @@ export interface Bundle {
   /** The event this bundle is about, e.g. the offer to review. Absent for a plain sync. */
   focus?: EventId;
   request?: BorrowRequest;
+  claim?: LoanClaim;
   /** The sender's `summarize` of this circle, so the receiver can work out what the sender lacks. */
   summary?: Uint8Array;
   /**
@@ -94,6 +118,7 @@ export function encodeBundle(
     wants?: string[];
     photos?: Uint8Array[];
     seen?: Uint8Array;
+    claim?: Uint8Array;
   },
 ): Uint8Array {
   const circle = hexToBytes(circleIdOf(key));
@@ -106,6 +131,8 @@ export function encodeBundle(
     bundle.wants?.length ? bundle.wants.map((id) => hexToBytes(id)) : null,
     bundle.photos?.length ? bundle.photos : null,
     bundle.seen ?? null,
+    // Versions from before claims existed read the elements they know and see a plain sync.
+    ...(bundle.claim ? [bundle.claim] : []),
   ]);
   const packed = deflateSync(inner, { level: 9 });
   const [kind, plain] = packed.length < inner.length ? [KIND_BUNDLE_COMPRESSED, packed] : [KIND_BUNDLE, inner];
@@ -155,7 +182,7 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
     }
     // Later versions may append further elements; this one reads the ones it knows.
     if (!Array.isArray(inner) || inner.length < 5) return malformed;
-    const [wires, focus, requestWire, summary, label, wants = null, photos = null, seen = null] = inner as unknown[];
+    const [wires, focus, requestWire, summary, label, wants = null, photos = null, seen = null, claimWire = null] = inner as unknown[];
     const isBytes = (value: unknown, length?: number): value is Uint8Array =>
       value instanceof Uint8Array && (length === undefined || value.length === length);
     if (wants !== null && !(Array.isArray(wants) && wants.every((w) => isBytes(w, 32)))) return malformed;
@@ -172,6 +199,12 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
       request = openRequest(requestWire);
       if (!request) return malformed;
     }
+    let claim: LoanClaim | null = null;
+    if (claimWire !== null) {
+      if (!(claimWire instanceof Uint8Array)) return malformed;
+      claim = openClaim(claimWire);
+      if (!claim) return malformed;
+    }
     return {
       ok: true,
       message: {
@@ -180,6 +213,7 @@ export function decodeMessage(bytes: Uint8Array, keyOf: (circle: CircleId) => Ui
         ...opened.kept,
         ...(focus ? { focus: bytesToHex(focus) as EventId } : {}),
         ...(request ? { request } : {}),
+        ...(claim ? { claim } : {}),
         ...(summary ? { summary } : {}),
         ...(label ? { label } : {}),
         ...(wants ? { wants: (wants as Uint8Array[]).map((w) => bytesToHex(w)) } : {}),
@@ -252,6 +286,60 @@ export function openRequest(wire: Uint8Array): BorrowRequest | null {
       from: bytesToHex(from) as PublicKey,
       ts,
       ...(note ? { note } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function signClaim(identity: Identity, claim: Omit<LoanClaim, 'from'>): Uint8Array {
+  const payload = encodeCanonical([
+    hexToBytes(identity.publicKey),
+    hexToBytes(claim.to),
+    claim.ts,
+    claim.name,
+    claim.category ?? null,
+    claim.make ?? null,
+    claim.model ?? null,
+    claim.notes ?? null,
+    claim.since,
+    claim.due ?? null,
+  ]);
+  const wire = encodeCanonical([payload, signBytes(CLAIM_DOMAIN, payload, identity.secretKey)]);
+  if (!openClaim(wire)) throw new Error('claim details are out of range');
+  return wire;
+}
+
+/** Returns null unless the bytes are a well-formed claim with a valid signature from its `from`. */
+export function openClaim(wire: Uint8Array): LoanClaim | null {
+  try {
+    const outer = decodeCanonical(wire);
+    if (!Array.isArray(outer) || outer.length !== 2) return null;
+    const [payload, sig] = outer as unknown[];
+    if (!(payload instanceof Uint8Array) || !(sig instanceof Uint8Array) || sig.length !== 64) return null;
+    const fields = decodeCanonical(payload);
+    if (!Array.isArray(fields) || fields.length !== 10) return null;
+    const [from, to, ts, name, category, make, model, notes, since, due] = fields as unknown[];
+    const key = (value: unknown): value is Uint8Array => value instanceof Uint8Array && value.length === 32;
+    const time = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+    const text = (value: unknown, max: number): value is string =>
+      typeof value === 'string' && value.length > 0 && value.length <= max;
+    const optional = (value: unknown, max: number): value is string | null => value === null || text(value, max);
+    if (!key(from) || !key(to) || !time(ts) || !time(since) || !(due === null || time(due))) return null;
+    if (!text(name, MAX_NAME) || !optional(category, MAX_CATEGORY) || !optional(make, MAX_MAKE)) return null;
+    if (!optional(model, MAX_MODEL) || !optional(notes, MAX_NOTES)) return null;
+    if (!verifyBytes(CLAIM_DOMAIN, payload, sig, from)) return null;
+    return {
+      from: bytesToHex(from) as PublicKey,
+      to: bytesToHex(to) as PublicKey,
+      ts,
+      name,
+      ...(category ? { category } : {}),
+      ...(make ? { make } : {}),
+      ...(model ? { model } : {}),
+      ...(notes ? { notes } : {}),
+      since,
+      ...(due !== null ? { due } : {}),
     };
   } catch {
     return null;

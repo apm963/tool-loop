@@ -32,8 +32,10 @@ describe('authoring', () => {
   it('runs a full loan and return through the guarded API', () => {
     const w = new World();
     const tool = w.tool(alice);
-    const offer = w.add(offerTransfer(alice, w.view(tool), { to: bob.publicKey, due: 9, allowReshare: true }, w.now()));
-    expect(offer.event).toMatchObject({ prev: tool, to: bob.publicKey, due: 9, allowReshare: true });
+    const offer = w.add(
+      offerTransfer(alice, w.view(tool), { to: bob.publicKey, due: 9, since: 2, allowReshare: true }, w.now()),
+    );
+    expect(offer.event).toMatchObject({ prev: tool, to: bob.publicKey, due: 9, since: 2, allowReshare: true });
     w.add(acceptTransfer(bob, w.view(tool), offer.id));
     expect(w.view(tool).current?.holder).toBe(bob.publicKey);
 

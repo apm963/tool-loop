@@ -8,6 +8,7 @@ import {
   type Store,
   type StoredCircle,
   type StoredIdentity,
+  type StoredNote,
 } from './store';
 
 /** Non-durable store for tests and for running without IndexedDB. */
@@ -18,6 +19,7 @@ export class MemoryStore implements Store {
   private backup: BackupRecord | null = null;
   private readonly photos = new Map<string, Uint8Array>();
   private inbox: Uint8Array[] = [];
+  private readonly notes = new Map<string, StoredNote>();
   private settings: Settings = DEFAULT_SETTINGS;
 
   async loadIdentity(): Promise<StoredIdentity | null> {
@@ -73,6 +75,18 @@ export class MemoryStore implements Store {
     return messages;
   }
 
+  async loadNotes(): Promise<StoredNote[]> {
+    return [...this.notes.values()].map((note) => structuredClone(note));
+  }
+
+  async saveNote(note: StoredNote): Promise<void> {
+    this.notes.set(note.id, structuredClone(note));
+  }
+
+  async deleteNote(id: string): Promise<void> {
+    this.notes.delete(id);
+  }
+
   async loadSettings(): Promise<Settings> {
     return { ...this.settings };
   }
@@ -96,6 +110,7 @@ export class MemoryStore implements Store {
     this.backup = null;
     this.photos.clear();
     this.inbox = [];
+    this.notes.clear();
     this.settings = DEFAULT_SETTINGS;
   }
 }

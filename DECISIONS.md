@@ -388,3 +388,35 @@ Adam asked for a hard account-wide spending limit of $100 against a denial-of-wa
 
 Deferred by Adam, who chose to accept the risk while the app has no users. The alerts in decision 57 remain the only protection.
 
+
+## 60. Private notes for loans to and from people outside ToolLoop (2026-12-19)
+
+Adam borrows from, and lends to, people who do not use the app, and wanted to keep track of those too. A loan here needs two signatures, and someone without the app has no key to sign with, so these cannot be records. They are **notes**: unsigned, kept in the device's own storage beside the log, included in backups, and never sent to anyone. Chosen by Adam: private only.
+
+- **Borrowed:** a note with the tool's details, the person's name as typed, since when, and an optional due date. Listed under "Borrowed by me", labelled "Your note".
+- **Lent:** a note attached to one of your own tools that the records show at home. On your device the tool reads "With Dave (your note)". Everyone else's still shows it at home, so making the note offers (ticked by default) to mark the tool "not lending right now", an existing signed setting that reveals neither who has it nor that it is out. Removing the note undoes that, unless the listing has been changed by hand since.
+
+Why not signed events: a signature nobody else ever sees proves nothing, and keeping notes out of the log means no sync rule could ever leak one. Why private: shared, a note would name a person to people they never agreed to share with, would look like a countersigned loan without being one, and would put a tool in the catalog that is not the note-writer's to lend. Kept private, a note is a claim against yourself that only you can read, and there is nothing to abuse.
+
+Backup reminders count a note changed since the last backup as a change. A note's photo is kept like a tool's.
+
+## 61. A note becomes a record only with both signatures (2026-12-19)
+
+When the other person does join, the note should become an ordinary loan, without anyone being able to claim a note uninvited or be made the owner of something they do not want.
+
+- **Borrowed:** the borrower picks the member who is that person and sends them a **claim**: "I have this of yours", with the details and dates, signed, addressed to that one member, encrypted to a circle they share. The owner's app shows it; confirming adds the tool (or uses one they had already listed) and offers it to the borrower, who accepts as usual and is asked whether the offer replaces the note. The result is a normal tool with a normal two-signature history.
+- **Lent:** the owner uses "Lend this" as for any loan. The note is removed once the signed records say the tool is with someone, or lost.
+
+A claim is a message like a borrow request, not an event: on its own it records nothing. It rides in a new, last element of a bundle. Versions from before it read the elements they know and see a plain sync, which is harmless: the sender can simply ask them to update.
+
+**Joining is a separate step from the claim** (Adam left this to whatever matched existing patterns). Invites are in the clear and carry a circle's key; everything about tools travels encrypted to a circle the two already share. A claim inside an invite would be the one message about a tool readable by anyone who saw it.
+
+The photo is not sent with a claim: it would not fit a code, and the owner can add their own.
+
+**"Since".** The signed history would otherwise say the loan began on the day it was written down. An offer may now carry `since`, the time the two say the tool really changed hands, shown in the history as "they say since". Like every time in an event it is a claim, it changes nothing about custody, and its key is odd (29), so earlier versions keep and ignore it.
+
+## 62. Asking for a tool back (2026-12-19)
+
+Adam asked whether a lender could ask for a tool back from within the app. They could not: the owner could only mark it as back unilaterally. Now the owner, or anyone the tool passed through on its way to whoever has it, can send "Ask for it back" with an optional message. The holder sees who is asking, and a button that opens the return already addressed to them. With notifications on, it arrives as one.
+
+It is the same signed message as a borrow request, with no change to the format. Which of the two it is follows from the records: from someone who lent the tool to the person now holding it, it is a request to return it. A version from before this shows it as a request to borrow, with the message intact. Like a borrow request it is only a message. Nothing is recorded until the tool is handed back, and received requests are not kept (see the roadmap).

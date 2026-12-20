@@ -69,25 +69,36 @@ export function Browse(props: { session: Session; onOpen(tool: ToolId): void }) 
 }
 
 /** Writes a "can I borrow this?" message for a tool's owner. */
-export function BorrowRequest(props: { session: Session; tool: ToolId; onDone(): void }) {
+/**
+ * Writes a request about a tool: to its owner, to borrow it, or (`back`) from
+ * someone who lent it, to whoever has it now, to have it returned.
+ */
+export function BorrowRequest(props: { session: Session; tool: ToolId; back?: boolean; onDone(): void }) {
   const [note, setNote] = createSignal('');
   const [message, setMessage] = createSignal<Uint8Array | null>(null);
   const [error, setError] = createSignal('');
   const [notified, setNotified] = createSignal(false);
   const tool = () => props.session.tool(props.tool);
-  const owner = () => {
+  /** Who the request goes to. */
+  const recipient = () => {
     const view = tool();
-    return view ? props.session.person(view.owner).name : 'the owner';
+    return props.back ? view?.current?.holder : view?.owner;
+  };
+  const owner = () => {
+    const to = recipient();
+    return to ? props.session.person(to).name : props.back ? 'whoever has it' : 'the owner';
   };
 
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
     try {
-      const request = props.session.requestMessage(props.tool, note());
+      const to = recipient();
+      const request = props.back
+        ? props.session.recallMessage(props.tool, note())
+        : props.session.requestMessage(props.tool, note());
       setMessage(request);
-      // If the owner takes notifications, the request goes straight to their phone as well.
-      const view = tool();
-      if (view) void props.session.notify(view.owner, request).then(setNotified);
+      // If they take notifications, the request goes straight to their phone as well.
+      if (to) void props.session.notify(to, request).then(setNotified);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -95,7 +106,7 @@ export function BorrowRequest(props: { session: Session; tool: ToolId; onDone():
 
   return (
     <>
-      <h1>Ask to borrow {tool()?.name}</h1>
+      <h1>{props.back ? `Ask for ${tool()?.name} back` : `Ask to borrow ${tool()?.name}`}</h1>
       <Show
         when={message()}
         fallback={
@@ -127,7 +138,11 @@ export function BorrowRequest(props: { session: Session; tool: ToolId; onDone():
             </Show>
             <Share
               message={bytes()}
-              hint={`Send this to ${owner()}. It is only a request: nothing changes until they hand the tool over.`}
+              hint={
+                props.back
+                  ? `Send this to ${owner()}. It is only a request: the record changes when they hand the tool back.`
+                  : `Send this to ${owner()}. It is only a request: nothing changes until they hand the tool over.`
+              }
               fileName="toolloop-request"
             />
             <div class="actions">

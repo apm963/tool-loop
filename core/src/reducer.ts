@@ -62,6 +62,8 @@ export type HistoryEntry =
       from: PublicKey;
       to: PublicKey;
       due?: number;
+      /** When the two say the tool really changed hands, if earlier than the record of it. */
+      since?: number;
       /** True when the tool went back towards its owner rather than further out. */
       isReturn: boolean;
       /** True for a sub-loan: lent on by a borrower rather than by the owner. */
@@ -217,6 +219,7 @@ export function reduceTool(tool: ToolId, events: Iterable<SignedEvent<ToolScoped
           isReturn: isReturn(entry.base, owner, entry.offer.to),
           onward: entry.offer.author !== owner && !isReturn(entry.base, owner, entry.offer.to),
           ...(entry.offer.due !== undefined ? { due: entry.offer.due } : {}),
+          ...(entry.offer.since !== undefined ? { since: entry.offer.since } : {}),
         });
         entry.accepted = true;
         superseded.add(entry.offer.prev);

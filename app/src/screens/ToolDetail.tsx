@@ -1,7 +1,8 @@
 import type { EventId, PublicKey, ToolId } from '@toolloop/core';
 import { createSignal, For, Match, Show, Switch } from 'solid-js';
-import type { Session } from '../session';
-import { describeEntry, endOfDay, formatDate, whereabouts } from '../ui/format';
+import { MAX_DISPLAY_NAME, type Session } from '../session';
+import { dateInput, describeEntry, endOfDay, formatDate, startOfDay, whereabouts } from '../ui/format';
+import { More } from '../ui/More';
 import { Photo } from '../ui/Photo';
 import { Share } from '../ui/Share';
 import { ToolForm } from './ToolForm';
@@ -10,6 +11,8 @@ type Mode =
   | { name: 'view' }
   | { name: 'edit' }
   | { name: 'hand-over' }
+  /** Noting, privately, that the tool is with someone who does not use ToolLoop. */
+  | { name: 'note-out' }
   | { name: 'share'; message: Uint8Array; to: string; toKey: PublicKey; offer: EventId | null };
 
 export function ToolDetail(props: {
@@ -17,17 +20,26 @@ export function ToolDetail(props: {
   tool: ToolId;
   lendTo?: PublicKey;
   onBack(): void;
-  onRequest(tool: ToolId): void;
+  /** Write a request about this tool: to borrow it, or (`back`) to have it returned. */
+  onRequest(tool: ToolId, back: boolean): void;
   onScan(): void;
 }) {
   const [mode, setMode] = createSignal<Mode>(props.lendTo ? { name: 'hand-over' } : { name: 'view' });
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [to, setTo] = createSignal<string>(props.lendTo ?? '');
-  const [due, setDue] = createSignal('');
-  const [allowReshare, setAllowReshare] = createSignal(false);
-
   const tool = () => props.session.tool(props.tool);
+  /** This user's private note that the tool is with someone outside ToolLoop, if there is one. */
+  const noted = () => props.session.lentNote(props.tool);
+  const [due, setDue] = createSignal(noted()?.due === undefined ? '' : dateInput(noted()!.due!));
+  const [allowReshare, setAllowReshare] = createSignal(false);
+  /** Whether the handover being made is the proper record of the noted loan. */
+  const [fromNote, setFromNote] = createSignal(true);
+  const [outPerson, setOutPerson] = createSignal('');
+  const [outSince, setOutSince] = createSignal(dateInput(Date.now()));
+  const [outDue, setOutDue] = createSignal('');
+  const [outPause, setOutPause] = createSignal(true);
+
   const me = () => props.session.profile()?.publicKey;
   const mine = () => tool()?.owner === me();
   const holding = () => tool()?.current?.holder === me();
@@ -59,13 +71,31 @@ export function ToolDetail(props: {
     void run(async () => {
       // A return has no terms; a loan may have a due date, and the owner decides about lending on.
       const dueAt = receiver.isReturn ? undefined : endOfDay(due());
+      const since = mine() && !receiver.isReturn && fromNote() ? noted()?.since : undefined;
       const message = await props.session.offer(props.tool, receiver.person.publicKey, {
         ...(dueAt === undefined ? {} : { due: dueAt }),
+        ...(since === undefined ? {} : { since }),
         ...(mine() && allowReshare() ? { allowReshare: true } : {}),
       });
       // The offer just made is the one open offer from us to them.
       const offer = tool()?.current?.pendingOffers.find((o) => o.from === me() && o.to === receiver.person.publicKey);
       setMode({ name: 'share', message, to: receiver.person.name, toKey: receiver.person.publicKey, offer: offer?.id ?? null });
+    });
+  };
+
+  const noteOut = (event: SubmitEvent) => {
+    event.preventDefault();
+    void run(async () => {
+      const since = startOfDay(outSince());
+      if (since === undefined) throw new Error('Enter the date you lent it.');
+      const dueAt = endOfDay(outDue());
+      await props.session.noteLent(props.tool, {
+        person: outPerson(),
+        since,
+        ...(dueAt === undefined ? {} : { due: dueAt }),
+        pause: outPause(),
+      });
+      setMode({ name: 'view' });
     });
   };
 
@@ -85,6 +115,55 @@ export function ToolDetail(props: {
                 setMode({ name: 'view' });
               }}
             />
+          </Match>
+
+          <Match when={mode().name === 'note-out'}>
+            <h1>Note a loan of {view().name}</h1>
+            <p class="muted">For lending to someone who does not use ToolLoop. Only you can see the note.</p>
+            <form onSubmit={noteOut}>
+              <label>
+                Lent to
+                <input
+                  name="person"
+                  value={outPerson()}
+                  onInput={(e) => setOutPerson(e.currentTarget.value)}
+                  maxLength={MAX_DISPLAY_NAME}
+                  required
+                />
+              </label>
+              <div class="pair">
+                <label>
+                  Since
+                  <input type="date" name="since" value={outSince()} onInput={(e) => setOutSince(e.currentTarget.value)} required />
+                </label>
+                <label>
+                  Due back <span class="optional">optional</span>
+                  <input type="date" name="due" value={outDue()} onInput={(e) => setOutDue(e.currentTarget.value)} />
+                </label>
+              </div>
+              <Show when={view().listing === 'listed'}>
+                <label class="check">
+                  <input type="checkbox" name="pause" checked={outPause()} onChange={(e) => setOutPause(e.currentTarget.checked)} />
+                  <span>
+                    Show it to my circles as “not lending right now”
+                    <span class="optional"> That is all they see: not who has it, nor that it is out.</span>
+                  </span>
+                </label>
+              </Show>
+              <Show when={error()}>
+                <p class="error" role="alert">
+                  {error()}
+                </p>
+              </Show>
+              <div class="actions">
+                <button type="button" onClick={() => setMode({ name: 'view' })}>
+                  Cancel
+                </button>
+                <button type="submit" class="primary" disabled={busy()}>
+                  Save note
+                </button>
+              </div>
+            </form>
           </Match>
 
           <Match when={mode().name === 'hand-over'}>
@@ -124,6 +203,17 @@ export function ToolDetail(props: {
                     Due back <span class="optional">optional</span>
                     <input type="date" name="due" value={due()} onInput={(e) => setDue(e.currentTarget.value)} />
                   </label>
+                </Show>
+                <Show when={mine() && noted() && chosen() && !chosen()!.isReturn && noted()}>
+                  {(note) => (
+                    <label class="check">
+                      <input type="checkbox" name="fromNote" checked={fromNote()} onChange={(e) => setFromNote(e.currentTarget.checked)} />
+                      <span>
+                        This is {note().person}, who has had it since {formatDate(note().since)}
+                        <span class="optional"> The record will say so, and replace your note once they accept.</span>
+                      </span>
+                    </label>
+                  )}
                 </Show>
                 <Show when={mine()}>
                   <label class="check">
@@ -264,6 +354,32 @@ export function ToolDetail(props: {
               )}
             </Show>
 
+            <Show when={view().status === 'home' && noted()}>
+              {(note) => (
+                <div class="notice">
+                  <strong>
+                    You noted this as lent to {note().person} on {formatDate(note().since)}
+                    {note().due === undefined ? '' : `, due back ${formatDate(note().due!)}`}.
+                  </strong>
+                  <p>Only you can see this note.</p>
+                  <More>
+                    <p>
+                      {note().person} does not use ToolLoop, so nobody has signed anything: this is a note to yourself.
+                      Your circles still see the tool as at home{note().paused ? ', marked “not lending right now”' : ''}.
+                    </p>
+                    <p>
+                      If {note().person} joins one of your circles, use “Lend this” to record the loan properly. The
+                      note is removed once they accept.
+                    </p>
+                  </More>
+                  <div class="actions">
+                    <button type="button" disabled={busy()} onClick={() => run(() => props.session.removeNote(note().id))}>
+                      It is back: remove note
+                    </button>
+                  </div>
+                </div>
+              )}
+            </Show>
             <Show when={view().needsUpdate}>
               <div class="notice">
                 <strong>Update ToolLoop to see this tool properly.</strong>
@@ -356,9 +472,19 @@ export function ToolDetail(props: {
                   {mine() ? 'Lend this' : canLendOn() ? 'Return or lend on' : 'Return this'}
                 </button>
               </Show>
+              <Show when={mine() && holding() && view().status === 'home' && !noted()}>
+                <button type="button" onClick={() => setMode({ name: 'note-out' })}>
+                  Lent to someone not on ToolLoop
+                </button>
+              </Show>
               <Show when={!mine() && !holding() && view().status === 'home' && view().listing === 'listed'}>
-                <button type="button" class="primary" onClick={() => props.onRequest(props.tool)}>
+                <button type="button" class="primary" onClick={() => props.onRequest(props.tool, false)}>
                   Ask to borrow
+                </button>
+              </Show>
+              <Show when={props.session.canRecall(view())}>
+                <button type="button" class="primary" onClick={() => props.onRequest(props.tool, true)}>
+                  Ask for it back
                 </button>
               </Show>
               <Show when={mine() && view().status !== 'home'}>

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { IndexedDbStore } from '../src/indexeddb';
 import { openLog } from '../src/load';
 import { MemoryStore } from '../src/memory';
-import type { Store, StoredCircle, StoredIdentity } from '../src/store';
+import type { BorrowedNote, LentNote, Store, StoredCircle, StoredIdentity } from '../src/store';
 
 const me = generateIdentity();
 const stored: StoredIdentity = { secretKey: me.secretKey, displayName: 'Adam', createdAt: 123 };
@@ -174,6 +174,9 @@ describe('openLog', () => {
       getPhoto: async () => null,
       photoIds: async () => [],
       deletePhoto: async () => {},
+      loadNotes: async () => [],
+      saveNote: async () => {},
+      deleteNote: async () => {},
       loadSettings: async () => ({ liveSync: false, backupReminderDays: 14 }),
       saveSettings: async () => {},
       lastBackup: async () => null,
@@ -286,5 +289,37 @@ describe('IndexedDbStore failures', () => {
     Object.defineProperty(bad, 'id', { get: () => () => 'not cloneable' });
     await expect(store.appendEvents([good, bad])).rejects.toThrow();
     expect(await new IndexedDbStore('test', idb).loadEvents()).toEqual([]);
+  });
+});
+
+describe.each(implementations)('%s: private notes', (_name, make) => {
+  const tool = createTool(me, { name: 'Drill' }, { now: 1 });
+  const borrowed: BorrowedNote = {
+    kind: 'borrowed',
+    id: 'aa',
+    person: 'Bob next door',
+    details: { name: 'Ladder', notes: 'The tall one' },
+    since: 10,
+    due: 20,
+    updatedAt: 11,
+  };
+  const lent: LentNote = { kind: 'lent', id: 'bb', person: 'Dave', tool: tool.id, since: 5, paused: true, updatedAt: 6 };
+
+  it('keeps notes across a reopen, replaces one saved again, and deletes one', async () => {
+    const open = make();
+    await open().saveNote(borrowed);
+    await open().saveNote(lent);
+    await open().saveNote({ ...borrowed, person: 'Bob' });
+    const byId = (notes: { id: string }[]) => [...notes].sort((a, b) => a.id.localeCompare(b.id));
+    expect(byId(await open().loadNotes())).toEqual([{ ...borrowed, person: 'Bob' }, lent]);
+    await open().deleteNote('aa');
+    expect(await open().loadNotes()).toEqual([lent]);
+  });
+
+  it('erases notes along with everything else', async () => {
+    const open = make();
+    await open().saveNote(borrowed);
+    await open().clear();
+    expect(await open().loadNotes()).toEqual([]);
   });
 });

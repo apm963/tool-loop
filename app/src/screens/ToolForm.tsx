@@ -1,5 +1,5 @@
-import type { Listing, ToolDetails, ToolView } from '@toolloop/core';
-import { createSignal, For, Show } from 'solid-js';
+import type { Listing, ToolDetails } from '@toolloop/core';
+import { createSignal, For, Show, type JSX } from 'solid-js';
 import type { Session } from '../session';
 import { Cropper } from '../ui/Cropper';
 
@@ -12,8 +12,10 @@ const MAX_MODEL = 60;
 
 export function ToolForm(props: {
   session: Session;
-  /** Present when editing. Editing also offers the listing choice. */
-  initial?: ToolView;
+  /** Present when editing. Editing something with a listing also offers that choice. */
+  initial?: ToolDetails & { listing?: Listing };
+  /** Further fields, which the caller keeps track of itself, shown after the tool's own. */
+  children?: JSX.Element;
   submitLabel: string;
   onSubmit(details: ToolDetails & { listing: Listing }): Promise<void>;
   onCancel(): void;
@@ -138,7 +140,8 @@ export function ToolForm(props: {
           rows={3}
         />
       </label>
-      <Show when={props.initial}>
+      {props.children}
+      <Show when={props.initial?.listing}>
         <label>
           Lending
           <select name="listing" onChange={(e) => setListing(e.currentTarget.value as Listing)}>

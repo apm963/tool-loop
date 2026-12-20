@@ -6,6 +6,7 @@ import {
   generateIdentity,
   joinCircle,
   newCircleKey,
+  signClaim,
   signEvent,
   signRequest,
   updateProfile,
@@ -93,6 +94,32 @@ describe('receivePush', () => {
       body: 'For Saturday?',
     });
     void me;
+  });
+
+  it('words a request to have a tool back, from someone who lent it to this user', async () => {
+    const { me, alice, store, drill, aliceName, offer } = await setup();
+    const offered = offer(me);
+    const accept = signEvent({ type: 'transfer.accept', author: me.publicKey, tool: drill.id, prev: offered.id }, me.secretKey);
+    await store.appendEvents([drill, aliceName, offered, accept]);
+    const request = signRequest(alice, { tool: drill.id, ts: 5 });
+    expect(await receivePush(store, encodeBundle(key, { events: [], request }))).toMatchObject({
+      title: 'Alice would like Drill back',
+      body: 'Open ToolLoop to return it.',
+    });
+    // From anyone else it is still a request to borrow.
+    const other = signRequest(generateIdentity(), { tool: drill.id, ts: 5 });
+    expect((await receivePush(store, encodeBundle(key, { events: [], request: other }))).title).toBe('Someone would like to borrow Drill');
+  });
+
+  it('words a claim addressed to this user, and not one addressed to someone else', async () => {
+    const { me, alice, store, aliceName } = await setup();
+    await store.appendEvents([aliceName]);
+    const claim = (to: Identity) => signClaim(alice, { to: to.publicKey, ts: 5, name: 'Ladder', since: 2 });
+    expect(await receivePush(store, encodeBundle(key, { events: [], claim: claim(me) }))).toMatchObject({
+      title: 'Alice says they have your Ladder',
+      body: 'Open ToolLoop to confirm.',
+    });
+    expect((await receivePush(store, encodeBundle(key, { events: [], claim: claim(generateIdentity()) }))).title).toBe('ToolLoop');
   });
 
   it('does not announce an offer that is for somebody else as if it were for this user', async () => {

@@ -44,7 +44,13 @@ export function ToolCard(props: { session: Session; tool: ToolView; onOpen(): vo
   );
 }
 
-export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onReview(offer: OfferReview): void }) {
+export function Tools(props: {
+  session: Session;
+  onOpen(tool: ToolId): void;
+  onReview(offer: OfferReview): void;
+  /** Open a private note of something borrowed, or start a new one (null). */
+  onNote(note: string | null): void;
+}) {
   const [adding, setAdding] = createSignal(false);
 
   return (
@@ -123,9 +129,19 @@ export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onR
         </ul>
       </Show>
 
-      <Show when={props.session.borrowed().length + props.session.awaitingRecords().length > 0}>
-        <section>
+      <section>
+        <div class="heading">
           <h2>Borrowed by me</h2>
+          <button type="button" onClick={() => props.onNote(null)}>
+            Note a borrowed tool
+          </button>
+        </div>
+        <Show
+          when={
+            props.session.borrowed().length + props.session.awaitingRecords().length + props.session.borrowedNotes().length > 0
+          }
+          fallback={<p class="empty">Nothing borrowed. Borrowed from someone who is not on ToolLoop? Note it here.</p>}
+        >
           <ul class="tools">
             <For each={props.session.awaitingRecords()}>
               {(item) => (
@@ -157,9 +173,32 @@ export function Tools(props: { session: Session; onOpen(tool: ToolId): void; onR
                 />
               )}
             </For>
+            <For each={props.session.borrowedNotes()}>
+              {(note) => (
+                <li>
+                  <button type="button" class="tool" onClick={() => props.onNote(note.id)}>
+                    <Photo session={props.session} id={note.details.photo} name={note.details.name} />
+                    <span class="tool-main">
+                      <strong>{note.details.name}</strong>
+                      <span class="category">From {note.person}, not on ToolLoop</span>
+                      <span class="badges">
+                        <span class="badge">
+                          Your note{note.due === undefined ? '' : `, due ${formatDate(note.due)}`}
+                        </span>
+                        <Show when={props.session.noteOverdue(note)}>
+                          <span class="badge" data-overdue>
+                            Overdue
+                          </span>
+                        </Show>
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              )}
+            </For>
           </ul>
-        </section>
-      </Show>
+        </Show>
+      </section>
     </Show>
   );
 }

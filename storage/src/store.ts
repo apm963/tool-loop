@@ -1,4 +1,4 @@
-import type { CircleId, SignedEvent } from '@toolloop/core';
+import type { CircleId, PublicKey, SignedEvent, ToolDetails, ToolId } from '@toolloop/core';
 
 export interface StoredIdentity {
   /** 32-byte Ed25519 seed, stored unencrypted. Anything that can read this origin's storage can read it. */
@@ -21,6 +21,40 @@ export interface Settings {
   /** Remind about backing up once this many days have passed since the last one, if anything has changed. */
   backupReminderDays: number;
 }
+
+interface NoteBase {
+  /** Random, and meaningful only on this device. */
+  id: string;
+  /** The other person, as typed. Not a ToolLoop identity. */
+  person: string;
+  /** When the tool changed hands, as the user remembers it. */
+  since: number;
+  due?: number;
+  updatedAt: number;
+}
+
+/** "I have this of theirs": a tool borrowed from someone who does not use ToolLoop. */
+export interface BorrowedNote extends NoteBase {
+  kind: 'borrowed';
+  details: ToolDetails;
+  /** The member this note was sent to for confirming, once its owner had joined. */
+  sentTo?: PublicKey;
+}
+
+/** "They have this of mine": one of the user's own tools, lent to someone who does not use ToolLoop. */
+export interface LentNote extends NoteBase {
+  kind: 'lent';
+  tool: ToolId;
+  /** True if making this note also paused the tool's listing, so that removing it can undo that. */
+  paused: boolean;
+}
+
+/**
+ * A private note about a loan to or from someone outside ToolLoop. Not an
+ * event: it is unsigned, never leaves this device except in a backup, and
+ * nobody else's app ever sees it.
+ */
+export type StoredNote = BorrowedNote | LentNote;
 
 export const DEFAULT_SETTINGS: Settings = { liveSync: false, backupReminderDays: 14 };
 
@@ -58,6 +92,10 @@ export interface Store {
   addInbox(message: Uint8Array): Promise<void>;
   /** Returns everything in the inbox, oldest first, and empties it. */
   takeInbox(): Promise<Uint8Array[]>;
+  loadNotes(): Promise<StoredNote[]>;
+  /** Adds a note, or replaces the stored one with the same id. */
+  saveNote(note: StoredNote): Promise<void>;
+  deleteNote(id: string): Promise<void>;
   loadSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;
   /** The last backup exported from this device, or null if there has never been one. */

@@ -68,6 +68,12 @@ export interface TransferOffer {
   ts: number;
   to: PublicKey;
   due?: number;
+  /**
+   * When the receiver actually took the tool, if that was before this offer:
+   * a loan made by word of mouth and only recorded later. A claim, like every
+   * time in an event, and it changes nothing about custody.
+   */
+  since?: number;
   /** Only the owner may set this. */
   allowReshare: boolean;
 }

@@ -22,6 +22,7 @@ import {
   photoId,
   photoType,
   reclaimTool,
+  signClaim,
   signRequest,
   summarize,
   syncReply,
@@ -36,6 +37,7 @@ import {
   type Identity,
   type Invite,
   type Listing,
+  type LoanClaim,
   type OwnerReclaim,
   type PendingOffer,
   type PublicKey,
@@ -50,9 +52,12 @@ import {
   openLog,
   readBackup,
   restoreBackup,
+  type BorrowedNote,
+  type LentNote,
   type Persistence,
   type Store,
   type StoredCircle,
+  type StoredNote,
 } from '@toolloop/storage';
 import { frameCount, HANDOVER_FRAME_BYTES, MAX_PUSH_BYTES, type JoinLive, type PushGateway } from '@toolloop/transport';
 import { categoryKey, categoryLabels, tidyCategory } from './categories';
@@ -133,7 +138,10 @@ export type Incoming =
   | ({ kind: 'offer' } & OfferReview)
   /** `reply`, when present, is a sync message to show back: the sender is missing things we have. */
   | { kind: 'transferred'; tool: ToolView; holder: Person | null; reply: Uint8Array | null }
-  | { kind: 'request'; tool: ToolView | null; from: Person; request: BorrowRequest }
+  /** `back` is true when the sender lent this tool to this user and is asking for its return. */
+  | { kind: 'request'; tool: ToolView | null; from: Person; request: BorrowRequest; back: boolean }
+  /** Someone says they have a tool of this user's, borrowed before this user had ToolLoop. */
+  | { kind: 'claim'; from: Person; claim: LoanClaim }
   /** `refused` counts records turned away for exceeding storage limits. */
   | {
       kind: 'synced';
@@ -204,6 +212,11 @@ export interface Session {
   categories: Accessor<{ key: string; label: string }[]>;
   /** What has happened recently to any tool this user can see, newest first. */
   activity: Accessor<{ tool: ToolView; entry: HistoryEntry }[]>;
+  /**
+   * Private notes of tools borrowed from people who do not use ToolLoop.
+   * Nobody else's app sees these.
+   */
+  borrowedNotes: Accessor<BorrowedNote[]>;
   /** Stored events that failed verification on load and were ignored. */
   skippedEvents: number;
 
@@ -235,8 +248,16 @@ export interface Session {
   previewUrl(bytes: Uint8Array): string | null;
   /** Saves a thumbnail and returns the ID to put in a tool's details. */
   storePhoto(bytes: Uint8Array): Promise<string>;
-  /** True if any loan of this tool is past its due date. */
+  /** True if any loan of this tool is past its due date, including one only noted privately. */
   overdue(tool: ToolView): boolean;
+  note(id: string): StoredNote | null;
+  /** This user's private note that one of their own tools is with someone outside ToolLoop, if any. */
+  lentNote(tool: ToolId): LentNote | null;
+  noteOverdue(note: StoredNote): boolean;
+  /** Notes that an offer from this person might be the proper record of. */
+  notesFrom(person: PublicKey): BorrowedNote[];
+  /** True if this user lent the tool to, or towards, whoever has it now, and so may ask for it back. */
+  canRecall(tool: ToolView): boolean;
 
   /**
    * Creates this device's identity. With `notifications`, also asks the browser
@@ -254,10 +275,37 @@ export interface Session {
   /** Each of these returns message bytes to show as a QR code or send as a link. */
   inviteMessage(circle: CircleId): Uint8Array;
   syncMessage(circle: CircleId): Uint8Array;
-  offer(tool: ToolId, to: PublicKey, terms?: { due?: number; allowReshare?: boolean }): Promise<Uint8Array>;
+  offer(
+    tool: ToolId,
+    to: PublicKey,
+    terms?: { due?: number; since?: number; allowReshare?: boolean },
+  ): Promise<Uint8Array>;
   offerMessage(tool: ToolId, offer: EventId): Uint8Array;
   accept(tool: ToolId, offer: EventId): Promise<Uint8Array>;
   requestMessage(tool: ToolId, note: string): Uint8Array;
+  /** "Please bring it back", from a lender to whoever has the tool now. Only a message: nothing is recorded. */
+  recallMessage(tool: ToolId, note: string): Uint8Array;
+
+  /** Adds or changes a private note of something borrowed from a person outside ToolLoop. Returns its id. */
+  saveBorrowedNote(note: { id?: string; person: string; details: ToolDetails; since: number; due?: number }): Promise<string>;
+  /**
+   * Notes privately that one of this user's tools is with someone outside
+   * ToolLoop. With `pause`, also shows the tool to circles as "not lending
+   * right now", which is all anyone else learns.
+   */
+  noteLent(tool: ToolId, note: { person: string; since: number; due?: number; pause: boolean }): Promise<void>;
+  /** Deletes a note. For a lent tool, also undoes the pause that making the note applied. */
+  removeNote(id: string): Promise<void>;
+  /**
+   * Now that a borrowed tool's owner is a member: a message telling them what
+   * this user has of theirs, for them to confirm by adding and offering it.
+   */
+  claimMessage(note: string, to: PublicKey): Promise<Uint8Array>;
+  /**
+   * Answers a claim: adds the tool (or uses one already listed) and offers it
+   * to the claimant, backdated by their say-so. Returns the offer to show them.
+   */
+  confirmClaim(claim: LoanClaim, existing?: ToolId): Promise<{ tool: ToolId; message: Uint8Array }>;
 
   /** How many days may pass, with unsaved changes, before the app reminds about backing up. */
   setBackupReminderDays(days: number): Promise<void>;
@@ -311,15 +359,17 @@ const AUTHORING_MESSAGES: Partial<Record<AuthoringErrorCode, string>> = {
 };
 
 export async function openSession(store: Store, deps: SessionDeps): Promise<Session> {
-  const [{ log, skipped }, stored, storedCircles, initialPersistence, initialBackup, savedSettings] = await Promise.all([
+  const [{ log, skipped }, stored, storedCircles, initialPersistence, initialBackup, savedSettings, storedNotes] = await Promise.all([
     openLog(store),
     store.loadIdentity(),
     store.loadCircles(),
     deps.checkPersistence(),
     store.lastBackup(),
     store.loadSettings(),
+    store.loadNotes(),
   ]);
   let settings = savedSettings;
+  const notes = new Map<string, StoredNote>(storedNotes.map((note) => [note.id, note]));
 
   let identity: Identity | null = stored ? identityFromSecret(stored.secretKey) : null;
   const circleKeys = new Map<CircleId, StoredCircle>(storedCircles.map((c) => [c.id, c]));
@@ -328,7 +378,9 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
   const [version, setVersion] = createSignal(0);
   const [persistence, setPersistence] = createSignal(initialPersistence);
   const [lastBackup, setLastBackup] = createSignal(initialBackup);
-  const derived = <T>(compute: () => T): Accessor<T> => () => (version(), compute());
+  // Notes are not part of the log, and changing one says nothing to other devices.
+  const [noteVersion, setNoteVersion] = createSignal(0);
+  const derived = <T>(compute: () => T): Accessor<T> => () => (version(), noteVersion(), compute());
   const [liveEnabled, setLiveEnabled] = createSignal(settings.liveSync);
   const [reminderDays, setReminderDays] = createSignal(settings.backupReminderDays);
 
@@ -340,7 +392,10 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
   const objectUrl = deps.objectUrl ?? ((bytes, type) => URL.createObjectURL(new Blob([bytes as BlobPart], { type })));
   // Photos no tool refers to any more (replaced or removed) are dropped at startup.
   {
-    const referenced = new Set(log.views().map((v) => v.photo));
+    const referenced = new Set([
+      ...log.views().map((v) => v.photo),
+      ...storedNotes.map((note) => (note.kind === 'borrowed' ? note.details.photo : undefined)),
+    ]);
     for (const id of [...photosHeld]) {
       if (referenced.has(id)) continue;
       await store.deletePhoto(id);
@@ -506,10 +561,11 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       const days = reminderDays();
       if (!last) {
         // Nothing to lose yet beyond a name; start reminding once there is.
-        const anything = circleKeys.size > 0 || log.views().some((v) => v.owner === identity?.publicKey);
+        const anything = circleKeys.size > 0 || notes.size > 0 || log.views().some((v) => v.owner === identity?.publicKey);
         return { last: null, changed: anything, due: anything, reminderDays: days };
       }
-      const changed = last.events !== log.size || last.circles !== circleKeys.size;
+      const changed =
+        last.events !== log.size || last.circles !== circleKeys.size || [...notes.values()].some((n) => n.updatedAt > last.at);
       return { last: last.at, changed, due: changed && deps.now() - last.at >= days * DAY_MS, reminderDays: days };
     }),
     categories: derived(() =>
@@ -525,6 +581,11 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
         .sort((a, b) => b.entry.at - a.entry.at || (a.entry.id < b.entry.id ? 1 : -1))
         .slice(0, 50);
     }),
+    borrowedNotes: derived(() =>
+      [...notes.values()]
+        .filter((note) => note.kind === 'borrowed')
+        .sort((a, b) => a.details.name.localeCompare(b.details.name) || a.id.localeCompare(b.id)),
+    ),
     skippedEvents: skipped,
 
     person: (publicKey) => (version(), person(publicKey)),
@@ -587,7 +648,19 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       return id;
     },
 
-    overdue: (tool) => isOverdue(tool, deps.now()),
+    overdue: (tool) => {
+      const noted = session.lentNote(tool.tool);
+      return isOverdue(tool, deps.now()) || (noted !== null && session.noteOverdue(noted));
+    },
+    note: (id) => (noteVersion(), notes.get(id) ?? null),
+    lentNote: (tool) => (noteVersion(), lentNoteFor(tool)),
+    noteOverdue: (note) => note.due !== undefined && note.due < deps.now(),
+    notesFrom: (who) => session.borrowedNotes().filter((note) => note.sentTo === who),
+    canRecall: (tool) => {
+      const me = identity?.publicKey;
+      const holder = tool.current?.holder;
+      return me !== undefined && holder !== undefined && holder !== me && lendersOf(tool).has(me);
+    },
 
     async createIdentity(displayName, options = {}) {
       const name = displayName.trim();
@@ -626,6 +699,7 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       const view = requireTool(tool);
       const signed = authoring(() => reclaimTool(me, view, { outcome }, deps.now()));
       await commit(signed);
+      await settleNotes();
       // Let whoever the records said had it know that they no longer do.
       for (const holder of new Set(view.branches.map((branch) => branch.holder))) {
         if (holder && holder !== me.publicKey) announce(holder, { events: [signed, ...introduction()], focus: signed.id });
@@ -760,6 +834,105 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       return message;
     },
 
+    recallMessage(tool, note) {
+      const me = requireIdentity();
+      const view = requireTool(tool);
+      const holder = view.current?.holder;
+      if (!holder || !session.canRecall(view)) throw new Error('You can only ask for a tool back from someone you lent it to.');
+      const trimmed = note.trim();
+      // The same signed message as a borrow request. Coming from a lender to the
+      // holder, it reads the other way round: "may I have it back?"
+      return encodeBundle(sharedCircle(holder).key, {
+        events: introduction(),
+        request: signRequest(me, { tool, ts: deps.now(), ...(trimmed ? { note: trimmed } : {}) }),
+      });
+    },
+
+    async saveBorrowedNote(input) {
+      requireIdentity();
+      const existing = input.id ? notes.get(input.id) : undefined;
+      if (input.id && existing?.kind !== 'borrowed') throw new Error('That note no longer exists.');
+      const details = tidy(input.details);
+      if (!details.name) throw new Error('Give the tool a name.');
+      const id = existing?.id ?? newNoteId();
+      await putNote({
+        kind: 'borrowed',
+        id,
+        person: personName(input.person),
+        details,
+        since: input.since,
+        ...(input.due !== undefined ? { due: input.due } : {}),
+        ...(existing?.kind === 'borrowed' && existing.sentTo ? { sentTo: existing.sentTo } : {}),
+        updatedAt: deps.now(),
+      });
+      return id;
+    },
+
+    async noteLent(tool, input) {
+      const me = requireIdentity();
+      const view = requireTool(tool);
+      if (view.owner !== me.publicKey || view.status !== 'home' || view.current?.holder !== me.publicKey) {
+        throw new Error('You can only note a loan of your own tool while the records show it at home.');
+      }
+      const person = personName(input.person);
+      const pause = input.pause && view.listing === 'listed';
+      if (pause) await commit(updateTool(me, view, { ...tidy(view), listing: 'paused' }, deps.now()));
+      await putNote({
+        kind: 'lent',
+        id: lentNoteFor(tool)?.id ?? newNoteId(),
+        tool,
+        person,
+        since: input.since,
+        ...(input.due !== undefined ? { due: input.due } : {}),
+        paused: pause || (lentNoteFor(tool)?.paused ?? false),
+        updatedAt: deps.now(),
+      });
+    },
+
+    async removeNote(id) {
+      const note = notes.get(id);
+      if (!note) return;
+      await store.deleteNote(id);
+      notes.delete(id);
+      setNoteVersion((v) => v + 1);
+      if (note.kind === 'lent') await resumeListing(note);
+    },
+
+    async claimMessage(id, to) {
+      const me = requireIdentity();
+      const note = notes.get(id);
+      if (note?.kind !== 'borrowed') throw new Error('That note no longer exists.');
+      const circle = sharedCircle(to);
+      const { photo: _photo, ...details } = note.details;
+      const claim = signClaim(me, {
+        to,
+        ts: deps.now(),
+        ...details,
+        since: note.since,
+        ...(note.due !== undefined ? { due: note.due } : {}),
+      });
+      await putNote({ ...note, sentTo: to, updatedAt: deps.now() });
+      return encodeBundle(circle.key, { events: introduction(), claim });
+    },
+
+    async confirmClaim(claim, existing) {
+      const me = requireIdentity();
+      if (claim.to !== me.publicKey) throw new Error('That was sent to someone else.');
+      sharedCircle(claim.from);
+      let tool = existing;
+      if (!tool) {
+        const { from: _from, to: _to, ts: _ts, since: _since, due: _due, ...details } = claim;
+        const created = createTool(me, tidy(details), { now: deps.now() });
+        await commit(created);
+        tool = created.id;
+      }
+      const message = await session.offer(tool, claim.from, {
+        since: claim.since,
+        ...(claim.due !== undefined ? { due: claim.due } : {}),
+      });
+      return { tool, message };
+    },
+
     requestMessage(tool, note) {
       const me = requireIdentity();
       const circle = sharedCircle(requireTool(tool).owner);
@@ -861,7 +1034,10 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
 
     const { accepted, refused } = admit(log, message.events);
     const fresh = accepted.filter((e) => !log.has(e.id));
-    if (fresh.length > 0) await commit(...fresh);
+    if (fresh.length > 0) {
+      await commit(...fresh);
+      await settleNotes();
+    }
 
     // If they said what they hold, work out whether either of us is behind.
     const key = requireCircle(message.circle).key;
@@ -912,12 +1088,22 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
     }
 
     if (message.request) {
+      const tool = log.view(message.request.tool);
       return {
         kind: 'request',
-        tool: log.view(message.request.tool),
+        tool,
         from: person(message.request.from),
         request: message.request,
+        // From someone who lent it to us, about a tool we hold, it is a request to return it.
+        back: tool?.current?.holder === identity.publicKey && lendersOf(tool).has(message.request.from),
       };
+    }
+    if (message.claim) {
+      const from = person(message.claim.from);
+      if (message.claim.to !== identity.publicKey) {
+        return { kind: 'error', message: `This is from ${from.name} to ${person(message.claim.to).name}, not to you.` };
+      }
+      return { kind: 'claim', from, claim: message.claim };
     }
 
     const focus = message.focus ? log.get(message.focus) : undefined;
@@ -961,6 +1147,54 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       return { kind: 'transferred', tool: view, holder: holderOf(view), reply };
     }
     return { kind: 'synced', circle: circleView(requireCircle(message.circle)), added: fresh.length, refused, photos: photosKept, reply, stalled };
+  };
+
+  /** The owner and everyone the tool passed through on its way to whoever has it now. */
+  const lendersOf = (view: ToolView): Set<PublicKey> => {
+    const lenders = new Set<PublicKey>([view.owner, ...(view.current?.loans.map((l) => l.lender) ?? [])]);
+    if (view.current?.holder) lenders.delete(view.current.holder);
+    return lenders;
+  };
+
+  const newNoteId = () => bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+
+  const personName = (typed: string): string => {
+    const name = typed.trim();
+    if (name.length === 0 || name.length > MAX_DISPLAY_NAME) {
+      throw new Error(`Enter the person's name, up to ${MAX_DISPLAY_NAME} characters.`);
+    }
+    return name;
+  };
+
+  const putNote = async (note: StoredNote): Promise<void> => {
+    await store.saveNote(note);
+    notes.set(note.id, note);
+    setNoteVersion((v) => v + 1);
+  };
+
+  const lentNoteFor = (tool: ToolId): LentNote | null => {
+    for (const note of notes.values()) if (note.kind === 'lent' && note.tool === tool) return note;
+    return null;
+  };
+
+  /** Lists a tool again if noting its loan is what paused it, and nothing has changed that since. */
+  const resumeListing = async (note: LentNote): Promise<void> => {
+    const view = log.view(note.tool);
+    if (!identity || !note.paused || view?.owner !== identity.publicKey || view.listing !== 'paused') return;
+    await commit(updateTool(identity, view, { ...tidy(view), listing: 'listed' }, deps.now()));
+  };
+
+  /**
+   * A note that a tool is out with someone has served its purpose once the
+   * signed records say where the tool is: the person joined and accepted it
+   * properly, or the owner marked it lost.
+   */
+  const settleNotes = async (): Promise<void> => {
+    for (const note of [...notes.values()]) {
+      if (note.kind !== 'lent') continue;
+      const status = log.view(note.tool)?.status;
+      if (status === 'onLoan' || status === 'lost') await session.removeNote(note.id);
+    }
   };
 
   /** How often each exact pairing of their summary and ours has been answered. Forgotten on restart. */
@@ -1033,6 +1267,8 @@ export async function openSession(store: Store, deps: SessionDeps): Promise<Sess
       }
     }
   }
+
+  await settleNotes();
 
   /** Names for tools this device has been offered but not yet been told about. Not kept across restarts. */
   const toolLabels = new Map<ToolId, string>();

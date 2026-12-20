@@ -52,6 +52,7 @@ const K = {
   pushEndpoint: 23,
   pushKey: 25,
   pushAuth: 27,
+  since: 29,
 } as const;
 
 const KNOWN_KEYS: ReadonlySet<number> = new Set(Object.values(K));
@@ -72,11 +73,11 @@ const TYPE_CODES = {
 const LISTING_CODES = { listed: 1, paused: 2, retired: 3 } as const;
 const OUTCOME_CODES = { returned: 1, lost: 2 } as const;
 
-const MAX_NAME = 100;
-const MAX_CATEGORY = 40;
-const MAX_NOTES = 500;
-const MAX_MAKE = 40;
-const MAX_MODEL = 60;
+export const MAX_NAME = 100;
+export const MAX_CATEGORY = 40;
+export const MAX_NOTES = 500;
+export const MAX_MAKE = 40;
+export const MAX_MODEL = 60;
 export const MAX_DISPLAY_NAME = 40;
 const MAX_ENDPOINT = 1024;
 
@@ -115,6 +116,7 @@ export function encodePayload(event: LogEvent): Uint8Array {
       f.set(K.ts, event.ts);
       f.set(K.to, bytes(event.to));
       optional(K.due, event.due);
+      optional(K.since, event.since);
       // Present only when true, so there is one encoding for "false".
       if (event.allowReshare) f.set(K.allowReshare, true);
       break;
@@ -225,6 +227,7 @@ function decodeKnown(code: number, author: PublicKey, r: Fields): Exclude<LogEve
         ts: r.uint(K.ts),
         to: r.hex(K.to, 32) as PublicKey,
         ...r.opt('due', K.due, () => r.uint(K.due)),
+        ...r.opt('since', K.since, () => r.uint(K.since)),
         allowReshare: r.flag(K.allowReshare),
       };
     case TYPE_CODES['transfer.accept']:

@@ -38,6 +38,7 @@ const offer: TransferOffer = {
   ts: 5,
   to: bob.publicKey,
   due: 99,
+  since: 3,
   allowReshare: true,
 };
 const accept: TransferAccept = { type: 'transfer.accept', author: bob.publicKey, tool: id('11'), prev: id('22') };
@@ -168,6 +169,8 @@ describe('schema', () => {
     ['an over-long make', created, (f) => f.set(19, 'x'.repeat(41))],
     ['an over-long model', updated, (f) => f.set(21, 'x'.repeat(61))],
     ['make on an event that has none', offer, (f) => f.set(19, 'DeWalt')],
+    ['a since that is not a time', offer, (f) => f.set(29, 'March')],
+    ['since on an event that has none', created, (f) => f.set(29, 3)],
     ['profile with revision 0', profile, (f) => f.set(K.rev, 0)],
     ['profile with an over-long name', profile, (f) => f.set(K.name, 'x'.repeat(41))],
     ['profile with a tool field', profile, (f) => f.set(K.tool, new Uint8Array(32))],

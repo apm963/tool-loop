@@ -44,7 +44,25 @@ export async function receivePush(store: Store, bytes: Uint8Array | null): Promi
   const tool = (id: ToolId) => log.view(id)?.name ?? message.label ?? 'a tool';
   const circle = byId.get(message.circle)?.name ?? 'your circle';
 
+  if (message.claim?.to === me) {
+    return {
+      title: `${who(message.claim.from)} says they have your ${message.claim.name}`,
+      body: 'Open ToolLoop to confirm.',
+      tag: `claim:${message.claim.from}:${message.claim.name}`,
+    };
+  }
+
   if (message.request) {
+    // From someone who lent it to us, about a tool we hold, it is a request to return it.
+    const view = log.view(message.request.tool);
+    const lenders = new Set(view ? [view.owner, ...(view.current?.loans.map((l) => l.lender) ?? [])] : []);
+    if (view?.current?.holder === me && lenders.has(message.request.from)) {
+      return {
+        title: `${who(message.request.from)} would like ${tool(message.request.tool)} back`,
+        body: message.request.note ?? 'Open ToolLoop to return it.',
+        tag: `request:${message.request.tool}:${message.request.from}`,
+      };
+    }
     return {
       title: `${who(message.request.from)} would like to borrow ${tool(message.request.tool)}`,
       body: message.request.note ?? 'Open ToolLoop to reply.',

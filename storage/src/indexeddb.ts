@@ -8,14 +8,16 @@ import {
   type Store,
   type StoredCircle,
   type StoredIdentity,
+  type StoredNote,
 } from './store';
 
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const META = 'meta';
 const EVENTS = 'events';
 const CIRCLES = 'circles';
 const PHOTOS = 'photos';
 const INBOX = 'inbox';
+const NOTES = 'notes';
 const IDENTITY_KEY = 'identity';
 const BACKUP_KEY = 'lastBackupAt';
 const SETTINGS_KEY = 'settings';
@@ -121,6 +123,23 @@ export class IndexedDbStore implements Store {
     return messages.map((message) => new Uint8Array(message));
   }
 
+  async loadNotes(): Promise<StoredNote[]> {
+    const tx = (await this.open()).transaction(NOTES, 'readonly');
+    return result<StoredNote[]>(tx.objectStore(NOTES).getAll());
+  }
+
+  async saveNote(note: StoredNote): Promise<void> {
+    const tx = (await this.open()).transaction(NOTES, 'readwrite');
+    tx.objectStore(NOTES).put(structuredClone(note));
+    await committed(tx);
+  }
+
+  async deleteNote(id: string): Promise<void> {
+    const tx = (await this.open()).transaction(NOTES, 'readwrite');
+    tx.objectStore(NOTES).delete(id);
+    await committed(tx);
+  }
+
   async loadSettings(): Promise<Settings> {
     const tx = (await this.open()).transaction(META, 'readonly');
     const saved = await result<Partial<Settings> | undefined>(tx.objectStore(META).get(SETTINGS_KEY));
@@ -149,8 +168,9 @@ export class IndexedDbStore implements Store {
   }
 
   async clear(): Promise<void> {
-    const tx = (await this.open()).transaction([META, EVENTS, CIRCLES, PHOTOS, INBOX], 'readwrite');
-    for (const name of [META, EVENTS, CIRCLES, PHOTOS, INBOX]) tx.objectStore(name).clear();
+    const stores = [META, EVENTS, CIRCLES, PHOTOS, INBOX, NOTES];
+    const tx = (await this.open()).transaction(stores, 'readwrite');
+    for (const name of stores) tx.objectStore(name).clear();
     await committed(tx);
   }
 
@@ -166,6 +186,7 @@ export class IndexedDbStore implements Store {
         if (event.oldVersion < 2) request.result.createObjectStore(CIRCLES, { keyPath: 'id' });
         if (event.oldVersion < 3) request.result.createObjectStore(PHOTOS);
         if (event.oldVersion < 4) request.result.createObjectStore(INBOX, { autoIncrement: true });
+        if (event.oldVersion < 5) request.result.createObjectStore(NOTES, { keyPath: 'id' });
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);

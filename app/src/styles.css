@@ -109,7 +109,8 @@ p {
   margin-bottom: 0.75rem;
 }
 
-.heading h1 {
+.heading h1,
+.heading h2 {
   margin: 0;
 }
 

@@ -53,7 +53,7 @@ export class World {
     from: Identity,
     tool: ToolId,
     to: Identity,
-    opts: { due?: number; allowReshare?: boolean; prev?: EventId } = {},
+    opts: { due?: number; since?: number; allowReshare?: boolean; prev?: EventId } = {},
   ): SignedEvent<TransferOffer> {
     const event: TransferOffer = {
       type: 'transfer.offer',
@@ -64,6 +64,7 @@ export class World {
       to: to.publicKey,
       allowReshare: opts.allowReshare ?? false,
       ...(opts.due !== undefined ? { due: opts.due } : {}),
+      ...(opts.since !== undefined ? { since: opts.since } : {}),
     };
     return this.add(signEvent(event, from.secretKey));
   }
@@ -77,7 +78,7 @@ export class World {
     from: Identity,
     tool: ToolId,
     to: Identity,
-    opts: { due?: number; allowReshare?: boolean; prev?: EventId } = {},
+    opts: { due?: number; since?: number; allowReshare?: boolean; prev?: EventId } = {},
   ): SignedEvent<TransferAccept> {
     return this.accept(to, tool, this.offer(from, tool, to, opts).id);
   }

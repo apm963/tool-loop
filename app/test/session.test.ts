@@ -156,6 +156,9 @@ describe('identity and inventory', () => {
       getPhoto: (id) => backing.getPhoto(id),
       photoIds: () => backing.photoIds(),
       deletePhoto: (id) => backing.deletePhoto(id),
+      loadNotes: () => backing.loadNotes(),
+      saveNote: (n) => backing.saveNote(n),
+      deleteNote: (id) => backing.deleteNote(id),
       loadSettings: () => backing.loadSettings(),
       saveSettings: (s) => backing.saveSettings(s),
       lastBackup: () => backing.lastBackup(),
@@ -1080,5 +1083,271 @@ describe('sync always comes to an end', () => {
       const result = expectKind(await bob.receive(alice.syncMessage(circle)), 'synced');
       expect(result).toMatchObject({ reply: null, stalled: false });
     }
+  });
+});
+
+describe('notes of loans to and from people outside ToolLoop', () => {
+  it('keeps a note of something borrowed, private to this device, across a restart', async () => {
+    const store = new MemoryStore();
+    const alice = await device('Alice', store);
+    const bob = await device('Bob');
+    const circle = await pair(alice, bob);
+    const events = (await store.loadEvents()).length;
+
+    const id = await alice.saveBorrowedNote({
+      person: '  Carol next door ',
+      details: { name: ' Ladder ', category: 'access', notes: '' },
+      since: 500,
+      due: 900,
+    });
+    expect(alice.borrowedNotes()).toMatchObject([{ id, person: 'Carol next door', details: { name: 'Ladder' }, since: 500, due: 900 }]);
+    expect(alice.note(id)?.kind).toBe('borrowed');
+    // Not a tool, not an event, and nothing a sync would carry.
+    expect(alice.borrowed()).toEqual([]);
+    expect((await store.loadEvents()).length).toBe(events);
+    expect(await sync(alice, bob, circle)).toBe(1);
+
+    await alice.saveBorrowedNote({ id, person: 'Carol', details: { name: 'Tall ladder' }, since: 500 });
+    const reopened = await openSession(store, deps());
+    expect(reopened.borrowedNotes()).toMatchObject([{ id, person: 'Carol', details: { name: 'Tall ladder' } }]);
+    expect(reopened.borrowedNotes()[0]).not.toHaveProperty('due');
+
+    await reopened.removeNote(id);
+    expect(reopened.borrowedNotes()).toEqual([]);
+    expect(await store.loadNotes()).toEqual([]);
+  });
+
+  it('refuses a note with no name or no person, and knows when one is overdue', async () => {
+    const alice = await device('Alice');
+    await expect(alice.saveBorrowedNote({ person: ' ', details: { name: 'Ladder' }, since: 1 })).rejects.toThrow(/person's name/);
+    await expect(alice.saveBorrowedNote({ person: 'Carol', details: { name: ' ' }, since: 1 })).rejects.toThrow(/name/);
+    await expect(alice.saveBorrowedNote({ id: 'gone', person: 'Carol', details: { name: 'x' }, since: 1 })).rejects.toThrow(/no longer/);
+    const due = await alice.saveBorrowedNote({ person: 'Carol', details: { name: 'Ladder' }, since: 1, due: clock + 5_000 });
+    expect(alice.noteOverdue(alice.note(due)!)).toBe(false);
+    clock += 10_000;
+    expect(alice.noteOverdue(alice.note(due)!)).toBe(true);
+  });
+
+  it('keeps the photo of a noted tool, and counts a new note as a reason to back up', async () => {
+    const store = new MemoryStore();
+    const alice = await device('Alice', store);
+    const jpeg = Uint8Array.of(0xff, 0xd8, 0xff, 1, 2, 3);
+    const photo = await alice.storePhoto(jpeg);
+    expect(alice.backupStatus().due).toBe(false);
+    await alice.saveBorrowedNote({ person: 'Carol', details: { name: 'Ladder', photo }, since: 1 });
+    expect(alice.backupStatus()).toMatchObject({ last: null, due: true });
+
+    await alice.backup('correct horse battery');
+    expect(alice.backupStatus().changed).toBe(false);
+    await alice.saveBorrowedNote({ person: 'Dan', details: { name: 'Spade' }, since: 1 });
+    expect(alice.backupStatus().changed).toBe(true);
+
+    // Startup clears out photos nothing refers to; a note's photo is referred to.
+    await openSession(store, deps());
+    expect(await store.photoIds()).toEqual([photo]);
+  });
+
+  it('turns a note into a signed loan once the owner has joined and confirms it', async () => {
+    const alice = await device('Alice');
+    const carol = await device('Carol');
+    const dan = await device('Dan');
+    const circle = await pair(alice, carol);
+    const invite = expectKind(await dan.receive(alice.inviteMessage(circle)), 'invite');
+    await dan.join(invite.invite);
+    await sync(dan, alice, circle);
+    await sync(dan, carol, circle);
+    const [aliceKey, carolKey] = [alice.profile()!.publicKey, carol.profile()!.publicKey];
+
+    const id = await alice.saveBorrowedNote({
+      person: 'Carol next door',
+      details: { name: 'Ladder', make: 'Werner', notes: 'The tall one' },
+      since: 500,
+      due: 9_999_999_999_999,
+    });
+    const message = await alice.claimMessage(id, carolKey);
+    expect(alice.note(id)).toMatchObject({ sentTo: carolKey });
+    expect(alice.notesFrom(carolKey)).toHaveLength(1);
+    expect(alice.notesFrom(dan.profile()!.publicKey)).toEqual([]);
+
+    // It means something only to the person it names.
+    expect(expectKind(await dan.receive(message), 'error').message).toMatch(/from Alice to Carol, not to you/);
+
+    const claim = expectKind(await carol.receive(message), 'claim');
+    expect(claim).toMatchObject({ from: { name: 'Alice' }, claim: { name: 'Ladder', make: 'Werner', since: 500 } });
+    expect(carol.tools()).toEqual([]);
+    const { tool, message: offerMessage } = await carol.confirmClaim(claim.claim);
+    expect(carol.tools()).toMatchObject([{ name: 'Ladder', make: 'Werner', notes: 'The tall one', status: 'home' }]);
+
+    const offer = expectKind(await alice.receive(offerMessage), 'offer');
+    expect(offer).toMatchObject({ name: 'Ladder', from: { name: 'Carol' }, offer: { due: 9_999_999_999_999 } });
+    expectKind(await carol.receive(await alice.accept(tool, offer.offer.id)), 'transferred');
+    await alice.removeNote(id);
+
+    // Now an ordinary loan, which says when the two agree it really began.
+    for (const side of [alice, carol]) {
+      expect(side.tool(tool)).toMatchObject({ owner: carolKey, status: 'onLoan', current: { holder: aliceKey } });
+      expect(side.tool(tool)?.history.at(-1)).toMatchObject({ kind: 'transfer', to: aliceKey, since: 500 });
+    }
+    expect(alice.borrowed().map((t) => t.name)).toEqual(['Ladder']);
+    expect(alice.borrowedNotes()).toEqual([]);
+  });
+
+  it('lets the owner answer a claim with a tool they had already listed', async () => {
+    const alice = await device('Alice');
+    const carol = await device('Carol');
+    await pair(alice, carol);
+    await carol.addTool({ name: 'Extension ladder' });
+    const listed = carol.tools()[0]!.tool;
+    const id = await alice.saveBorrowedNote({ person: 'Carol', details: { name: 'Ladder' }, since: 500 });
+    const claim = expectKind(await carol.receive(await alice.claimMessage(id, carol.profile()!.publicKey)), 'claim');
+    const { tool } = await carol.confirmClaim(claim.claim, listed);
+    expect(tool).toBe(listed);
+    expect(carol.tools()).toHaveLength(1);
+    expect(carol.tool(listed)?.current?.pendingOffers).toMatchObject([{ to: alice.profile()!.publicKey }]);
+    // Not someone else's to confirm, and not sendable to a stranger.
+    await expect(alice.confirmClaim(claim.claim)).rejects.toThrow(/someone else/);
+    const stranger = await device('Eve');
+    await expect(alice.claimMessage(id, stranger.profile()!.publicKey)).rejects.toThrow(/not in a circle together/);
+    await expect(alice.claimMessage('gone', carol.profile()!.publicKey)).rejects.toThrow(/no longer exists/);
+  });
+
+  it('notes a loan of your own tool privately, telling circles only that it is not being lent', async () => {
+    const store = new MemoryStore();
+    const alice = await device('Alice', store);
+    const bob = await device('Bob');
+    const circle = await pair(alice, bob);
+    await alice.addTool({ name: 'Drill', make: 'DeWalt' });
+    const drill = alice.tools()[0]!.tool;
+
+    await alice.noteLent(drill, { person: 'Dave', since: 500, due: clock + 5_000, pause: true });
+    expect(alice.lentNote(drill)).toMatchObject({ person: 'Dave', since: 500, paused: true });
+    expect(alice.tool(drill)).toMatchObject({ status: 'home', listing: 'paused', make: 'DeWalt' });
+    expect(alice.overdue(alice.tool(drill)!)).toBe(false);
+    clock += 10_000;
+    expect(alice.overdue(alice.tool(drill)!)).toBe(true);
+
+    await sync(alice, bob, circle);
+    expect(bob.tool(drill)).toMatchObject({ status: 'home', listing: 'paused' });
+    expect(bob.lentNote(drill)).toBeNull();
+    expect(bob.overdue(bob.tool(drill)!)).toBe(false);
+
+    // It survives a restart, and removing it puts the tool back on offer.
+    const reopened = await openSession(store, deps());
+    expect(reopened.lentNote(drill)?.person).toBe('Dave');
+    await reopened.removeNote(reopened.lentNote(drill)!.id);
+    expect(reopened.lentNote(drill)).toBeNull();
+    expect(reopened.tool(drill)?.listing).toBe('listed');
+  });
+
+  it('leaves the listing alone unless making the note is what paused it', async () => {
+    const alice = await device('Alice');
+    await alice.addTool({ name: 'Drill' });
+    await alice.addTool({ name: 'Saw' });
+    const [drill, saw] = alice.tools().map((t) => t.tool) as [ToolId, ToolId];
+
+    await alice.noteLent(drill, { person: 'Dave', since: 1, pause: false });
+    expect(alice.tool(drill)?.listing).toBe('listed');
+    // Noting again replaces the note rather than adding a second.
+    await alice.noteLent(drill, { person: 'David', since: 2, pause: false });
+    expect(alice.lentNote(drill)).toMatchObject({ person: 'David', paused: false });
+    await alice.removeNote(alice.lentNote(drill)!.id);
+    expect(alice.tool(drill)?.listing).toBe('listed');
+
+    // Paused by the note, then retired by hand: removing the note does not undo the owner's later choice.
+    await alice.noteLent(saw, { person: 'Dave', since: 1, pause: true });
+    await alice.editTool(saw, { name: 'Saw', listing: 'retired' });
+    await alice.removeNote(alice.lentNote(saw)!.id);
+    expect(alice.tool(saw)?.listing).toBe('retired');
+    await alice.removeNote('gone');
+  });
+
+  it('only notes a loan of a tool that is yours and at home', async () => {
+    const { alice, bob, drill } = await lent();
+    await expect(alice.noteLent(drill, { person: 'Dave', since: 1, pause: true })).rejects.toThrow(/at home/);
+    await expect(bob.noteLent(drill, { person: 'Dave', since: 1, pause: true })).rejects.toThrow(/your own tool/);
+    await alice.addTool({ name: 'Saw' });
+    const saw = alice.tools().find((t) => t.name === 'Saw')!.tool;
+    await expect(alice.noteLent(saw, { person: '', since: 1, pause: true })).rejects.toThrow(/person's name/);
+    expect(alice.tool(saw)?.listing).toBe('listed');
+  });
+
+  it('drops the note once the signed records say where the tool is', async () => {
+    const alice = await device('Alice');
+    const dave = await device('Dave');
+    await alice.addTool({ name: 'Drill' });
+    await alice.addTool({ name: 'Saw' });
+    const [drill, saw] = alice.tools().map((t) => t.tool) as [ToolId, ToolId];
+    await alice.noteLent(drill, { person: 'Dave', since: 500, pause: true });
+    await alice.noteLent(saw, { person: 'Dave', since: 500, pause: true });
+
+    // Dave joins. Alice records the loan properly, saying when it really began.
+    await pair(alice, dave);
+    const daveKey = dave.profile()!.publicKey;
+    const offer = expectKind(await dave.receive(await alice.offer(drill, daveKey, { since: 500 })), 'offer');
+    expect(alice.lentNote(drill)).not.toBeNull();
+    await alice.receive(await dave.accept(drill, offer.offer.id));
+    expect(alice.lentNote(drill)).toBeNull();
+    expect(alice.tool(drill)).toMatchObject({ status: 'onLoan', listing: 'listed', current: { holder: daveKey } });
+    expect(alice.tool(drill)?.history.at(-1)).toMatchObject({ since: 500 });
+
+    // Marking a noted tool as lost settles its note too.
+    await alice.reclaim(saw, 'lost');
+    expect(alice.lentNote(saw)).toBeNull();
+  });
+});
+
+/** Alice and Bob in a circle, with Alice's drill on loan to Bob. */
+async function lent() {
+  const alice = await device('Alice');
+  const bob = await device('Bob');
+  const circle = await pair(alice, bob);
+  await alice.addTool({ name: 'Drill' });
+  const drill = alice.tools()[0]!.tool;
+  const offer = expectKind(await bob.receive(await alice.offer(drill, bob.profile()!.publicKey, { allowReshare: true })), 'offer');
+  await alice.receive(await bob.accept(drill, offer.offer.id));
+  return { alice, bob, circle, drill };
+}
+
+describe('asking for a tool back', () => {
+  it('lets the owner ask the borrower, who sees it as a request to return', async () => {
+    const { alice, bob, drill } = await lent();
+    expect(alice.canRecall(alice.tool(drill)!)).toBe(true);
+    expect(bob.canRecall(bob.tool(drill)!)).toBe(false);
+
+    const asked = expectKind(await bob.receive(alice.recallMessage(drill, ' Need it Saturday ')), 'request');
+    expect(asked).toMatchObject({ back: true, from: { name: 'Alice' }, tool: { name: 'Drill' }, request: { note: 'Need it Saturday' } });
+    // Only a message: the record changes when Bob hands it back.
+    expect(bob.tool(drill)?.current?.holder).toBe(bob.profile()!.publicKey);
+    expect(bob.recipients(bob.tool(drill)!)).toMatchObject([{ person: { name: 'Alice' }, isReturn: true }]);
+  });
+
+  it('is not confused with a request to borrow', async () => {
+    const { alice, bob, drill } = await lent();
+    await alice.addTool({ name: 'Saw' });
+    const saw = alice.tools().find((t) => t.name === 'Saw')!.tool;
+    await sync(alice, bob, alice.circles()[0]!.id);
+    expect(expectKind(await alice.receive(bob.requestMessage(saw, '')), 'request').back).toBe(false);
+    // Nor can it be sent by someone who did not lend the tool, or about a tool that is at home.
+    expect(() => bob.recallMessage(drill, '')).toThrow(/someone you lent it to/);
+    expect(() => alice.recallMessage(saw, '')).toThrow(/someone you lent it to/);
+    expect(alice.canRecall(alice.tool(saw)!)).toBe(false);
+  });
+
+  it('lets anyone the tool passed through ask whoever has it now', async () => {
+    const { alice, bob, circle, drill } = await lent();
+    const carol = await device('Carol');
+    const invite = expectKind(await carol.receive(alice.inviteMessage(circle)), 'invite');
+    await carol.join(invite.invite);
+    await sync(carol, alice, circle);
+    await sync(carol, bob, circle);
+    const onward = expectKind(await carol.receive(await bob.offer(drill, carol.profile()!.publicKey)), 'offer');
+    await bob.receive(await carol.accept(drill, onward.offer.id));
+    await sync(bob, alice, circle);
+
+    for (const lender of [alice, bob]) {
+      expect(lender.canRecall(lender.tool(drill)!)).toBe(true);
+      expect(expectKind(await carol.receive(lender.recallMessage(drill, '')), 'request').back).toBe(true);
+    }
+    expect(carol.canRecall(carol.tool(drill)!)).toBe(false);
   });
 });

@@ -18,7 +18,8 @@ Keep track of who has borrowed whose tools, among friends. No accounts, no ads, 
 - **Lending and returning.** The giver shows one QR code, the receiver scans and accepts, and the giver scans the confirmation. Both sides sign, so nobody can claim you borrowed something you did not. It also works remotely, by link or file.
 - **Lending on.** An owner can allow a borrower to lend a tool further, and still see where it ended up.
 - **Due dates, history and activity.** Overdue loans are flagged. Every tool has a history of where it has been.
-- **Borrow requests.** Ask an owner for a tool from the catalog; it opens on their side as a ready-to-send loan.
+- **Requests.** Ask an owner for a tool from the catalog; it opens on their side as a ready-to-send loan. Lent something out and need it? Ask for it back the same way.
+- **Friends who are not on ToolLoop.** Note down what you have borrowed from them, or lent to them. Notes are private to your device. If they join later, a note can become a proper record, signed by both of you.
 - **Backup and moving phones.** An encrypted backup file restores everything on a new device.
 - **Notifications (optional).** Hear about it when someone hands you a tool, accepts yours, or asks to borrow one, even with the app closed. Available on the official site; see below for what it involves.
 - **Live sync (optional).** Members who are online at the same time stay in step automatically, with no codes to scan. Setup recommends it and lets you decline.
@@ -47,6 +48,7 @@ No blockchain, tokens or wallets are involved: only signatures and hashes.
 - **Lose your device without a backup and your identity is gone.** Your friends still hold the shared records, but nothing can prove you are you.
 - **An invite is a secret.** Anyone who sees it can join that circle. Members cannot be removed; the remedy is a new circle.
 - **Circle members see your whole inventory,** apart from tools you retire, and who has borrowed what.
+- **Notes about people outside ToolLoop are yours alone.** Nobody has signed them, they are never sent to anyone, and they are in your backups. Your circles still see a tool you noted as lent out as being at home.
 - **Notifications, if you turn them on,** share an address for your device with your circle members and pass, encrypted, through the relay and your browser maker's notification service (Apple, Google, Mozilla or Microsoft). Neither can read them; both can see that your device received something, and when.
 - **Live sync, if you leave it on,** reveals your internet address to a handful of public relay servers and to your circle members' devices. They cannot read what you share.
 - **Photos are stripped and small.** A tool photo is cropped by you and redrawn as a small thumbnail, which removes location and other hidden data. Photos reach friends over live sync or as a file, not through QR codes.

@@ -8,7 +8,7 @@ import { createTool } from '../src/author';
 import { decodeCanonical, encodeCanonical } from '../src/codec';
 import { seal } from '../src/envelope';
 import type { CircleId, SignedEvent } from '../src/events';
-import { decodeMessage, encodeBundle, encodeInvite, openRequest, signRequest } from '../src/message';
+import { decodeMessage, encodeBundle, encodeInvite, openClaim, openRequest, signClaim, signRequest } from '../src/message';
 import { encodeSigned } from '../src/sign';
 import { alice, bob, World } from './helpers';
 
@@ -83,7 +83,7 @@ describe('bundle', () => {
     // Build the sealed payload by hand, as a malicious member holding the key could.
     const circleBytes = hexToBytes(circle);
     const context = concatBytes(utf8ToBytes('toolloop/v1/bundle'), circleBytes);
-    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null, null, null, null, null, null, 'from the future']);
+    const inner = encodeCanonical([[encodeSigned(events[1]!), forged, 'junk'], null, null, null, null, null, null, null, null, 'from the future']);
     const bytes = encodeCanonical([1, 2, circleBytes, seal(key, inner, context)]);
     const decoded = decodeMessage(bytes, keyOf);
     if (!decoded.ok) throw new Error(decoded.reason);
@@ -199,5 +199,61 @@ describe('borrow request', () => {
     expect(openRequest(new Uint8Array([1, 2, 3]))).toBeNull();
     expect(openRequest(encodeCanonical([new Uint8Array(1), new Uint8Array(64)]))).toBeNull();
     expect(openRequest(encodeCanonical(['x']))).toBeNull();
+  });
+});
+
+describe('loan claim', () => {
+  const full = {
+    to: alice.publicKey,
+    ts: 5,
+    name: 'Ladder',
+    category: 'Access',
+    make: 'Werner',
+    model: 'D6228',
+    notes: 'The tall one',
+    since: 2,
+    due: 9,
+  };
+
+  it('round-trips, with and without its optional details', () => {
+    expect(openClaim(signClaim(bob, full))).toEqual({ ...full, from: bob.publicKey });
+    const bare = { to: alice.publicKey, ts: 5, name: 'Ladder', since: 2 };
+    expect(openClaim(signClaim(bob, bare))).toEqual({ ...bare, from: bob.publicKey });
+  });
+
+  it('travels in a bundle, which a reader that stops at the fields it knows still accepts', () => {
+    const claim = signClaim(bob, full);
+    const decoded = decodeMessage(encodeBundle(key, { events: [], claim }), keyOf);
+    if (!decoded.ok || decoded.message.kind !== 'bundle') throw new Error('expected a bundle');
+    expect(decoded.message.claim).toEqual({ ...full, from: bob.publicKey });
+    expect('claim' in (decodeMessage(encodeBundle(key, { events: [] }), keyOf) as { message: object }).message).toBe(false);
+  });
+
+  it('refuses to sign details no tool could have', () => {
+    expect(() => signClaim(bob, { ...full, name: '' })).toThrow(/out of range/);
+    expect(() => signClaim(bob, { ...full, name: 'x'.repeat(101) })).toThrow(/out of range/);
+    expect(() => signClaim(bob, { ...full, notes: 'x'.repeat(501) })).toThrow(/out of range/);
+    expect(() => signClaim(bob, { ...full, since: -1 })).toThrow();
+  });
+
+  it('rejects any corruption, so nobody can alter who claims what of whom', () => {
+    const wire = signClaim(bob, full);
+    fc.assert(
+      fc.property(fc.nat(wire.length - 1), fc.integer({ min: 1, max: 255 }), (index, xor) => {
+        const corrupt = wire.slice();
+        corrupt[index] = corrupt[index]! ^ xor;
+        expect(openClaim(corrupt)).toBeNull();
+      }),
+    );
+    expect(openClaim(new Uint8Array([1, 2, 3]))).toBeNull();
+    expect(openClaim(encodeCanonical([new Uint8Array(1), new Uint8Array(64)]))).toBeNull();
+    expect(openClaim(signRequest(bob, { tool: sample().tool, ts: 5 }))).toBeNull();
+  });
+
+  it('rejects a bundle whose claim is not one', () => {
+    const inner = encodeCanonical([[], null, null, null, null, null, null, null, new Uint8Array([1])]);
+    const circleBytes = hexToBytes(circle);
+    const sealed = seal(key, inner, concatBytes(utf8ToBytes('toolloop/v1/bundle'), circleBytes));
+    expect(decodeMessage(encodeCanonical([1, 2, circleBytes, sealed]), keyOf)).toEqual({ ok: false, reason: 'malformed' });
   });
 });

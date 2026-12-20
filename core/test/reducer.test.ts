@@ -56,6 +56,17 @@ describe('loan and return', () => {
     });
   });
 
+  it('shows when a loan is said to have really begun, without that changing who has it', () => {
+    const w = new World();
+    const tool = w.tool(alice);
+    const plain = w.tool(alice);
+    w.lend(alice, tool, bob, { since: 7 });
+    w.lend(alice, plain, bob);
+    expect(w.view(tool).history.at(-1)).toMatchObject({ kind: 'transfer', to: bob.publicKey, since: 7 });
+    expect('since' in w.view(plain).history.at(-1)!).toBe(false);
+    expect(w.view(tool).current?.holder).toBe(bob.publicKey);
+  });
+
   it('returns home when the borrower hands it back and the owner accepts', () => {
     const w = new World();
     const tool = w.tool(alice);

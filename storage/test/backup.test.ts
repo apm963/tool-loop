@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { exportBackup, readBackup, restoreBackup } from '../src/backup';
 import { openLog } from '../src/load';
 import { MemoryStore } from '../src/memory';
+import type { StoredNote } from '../src/store';
 
 const FAST = 8; // scrypt work factor for tests; the real default is far higher
 const passphrase = 'correct horse battery';
@@ -142,5 +143,41 @@ describe('backup', () => {
     const occupied = new MemoryStore();
     await occupied.saveIdentity({ secretKey: generateIdentity().secretKey, displayName: 'Eve', createdAt: 1 });
     await expect(restoreBackup(occupied, read.data)).rejects.toThrow(/different identity/);
+  });
+});
+
+describe('private notes in a backup', () => {
+  it('carries both kinds of note to the new device, with every field', async () => {
+    const { store, me, tools } = await populated();
+    const notes: StoredNote[] = [
+      {
+        kind: 'borrowed',
+        id: 'aa',
+        person: 'Bob next door',
+        details: { name: 'Ladder', category: 'Access', make: 'Werner', model: 'D6228', notes: 'Tall', photo: photoId(photo) },
+        since: 10,
+        due: 20,
+        sentTo: me.publicKey,
+        updatedAt: 11,
+      },
+      { kind: 'borrowed', id: 'bb', person: 'Carol', details: { name: 'Spade' }, since: 3, updatedAt: 4 },
+      { kind: 'lent', id: 'cc', person: 'Dave', tool: tools[0]!.id, since: 5, paused: true, updatedAt: 6 },
+    ];
+    for (const note of notes) await store.saveNote(note);
+
+    const read = await readBackup(await exportBackup(store, passphrase, FAST), passphrase);
+    if (!read.ok) throw new Error(read.reason);
+    const fresh = new MemoryStore();
+    await restoreBackup(fresh, read.data);
+    expect((await fresh.loadNotes()).sort((a, b) => a.id.localeCompare(b.id))).toEqual(notes);
+  });
+
+  it('refuses a file whose notes are not notes', async () => {
+    const { me } = await populated();
+    const salt = new Uint8Array(16);
+    const key = await scryptAsync(new TextEncoder().encode(passphrase), salt, { N: 2 ** FAST, r: 8, p: 1, dkLen: 32 });
+    const plain = encodeCanonical([[me.secretKey, 'Adam', 1], [], [], [], [[9, 'id', 'who', 1, null, 2]]]);
+    const file = encodeCanonical(['toolloop-backup', 1, FAST, salt, seal(key, plain, new TextEncoder().encode('toolloop/v1/backup'))]);
+    expect(await readBackup(file, passphrase)).toEqual({ ok: false, reason: 'not-a-backup' });
   });
 });

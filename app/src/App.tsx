@@ -3,6 +3,7 @@ import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from 'soli
 import { Activity } from './screens/Activity';
 import { Browse, BorrowRequest } from './screens/Browse';
 import { Circles } from './screens/Circles';
+import { NoteScreen } from './screens/Note';
 import { Onboarding } from './screens/Onboarding';
 import { ToolDetail } from './screens/ToolDetail';
 import { Tools } from './screens/Tools';
@@ -14,7 +15,9 @@ import { Receive } from './ui/Receive';
 type Route =
   | { name: Tab | 'scan' }
   | { name: 'tool'; tool: ToolId; lendTo?: PublicKey; from: Tab }
-  | { name: 'request'; tool: ToolId }
+  | { name: 'request'; tool: ToolId; back: boolean }
+  /** A private note of something borrowed from outside ToolLoop; null for a new one. */
+  | { name: 'note'; note: string | null }
   | { name: 'incoming'; incoming: Incoming };
 
 type Tab = 'tools' | 'browse' | 'circles' | 'activity' | 'you';
@@ -46,13 +49,13 @@ export function App(props: { session: Session; initialMessage?: Uint8Array }) {
 
   /**
    * Takes in whatever arrived by notification while the app was closed. If one
-   * of them needs a decision (an offer, a borrow request), go straight to it,
+   * of them needs a decision (an offer, a request, a claim), go straight to it,
    * unless the user is in the middle of something else.
    */
   const drainInbox = async () => {
     if (!props.session.profile()) return;
     const arrived = await props.session.takeInbox();
-    const actionable = arrived.reverse().find((incoming) => incoming.kind === 'offer' || incoming.kind === 'request');
+    const actionable = arrived.reverse().find((incoming) => ['offer', 'request', 'claim'].includes(incoming.kind));
     const idle = ['tools', 'browse', 'circles', 'activity', 'you'].includes(route().name);
     if (actionable && idle) setRoute({ name: 'incoming', incoming: actionable });
   };
@@ -70,6 +73,7 @@ export function App(props: { session: Session; initialMessage?: Uint8Array }) {
 
   const tab = () => {
     const current = route();
+    if (current.name === 'note') return 'tools';
     return current.name === 'tool' ? current.from : current.name;
   };
 
@@ -99,6 +103,7 @@ export function App(props: { session: Session; initialMessage?: Uint8Array }) {
                   session={props.session}
                   onOpen={(tool) => setRoute({ name: 'tool', tool, from: 'tools' })}
                   onReview={(waiting) => setRoute({ name: 'incoming', incoming: { kind: 'offer', ...waiting } })}
+                  onNote={(note) => setRoute({ name: 'note', note })}
                 />
               </Match>
               <Match when={route().name === 'browse'}>
@@ -125,13 +130,18 @@ export function App(props: { session: Session; initialMessage?: Uint8Array }) {
                     tool={r.tool}
                     {...(r.lendTo ? { lendTo: r.lendTo } : {})}
                     onBack={() => go(r.from)}
-                    onRequest={(tool) => setRoute({ name: 'request', tool })}
+                    onRequest={(tool, back) => setRoute({ name: 'request', tool, back })}
                     onScan={() => go('scan')}
                   />
                 )}
               </Match>
               <Match when={route().name === 'request' && (route() as Extract<Route, { name: 'request' }>)} keyed>
-                {(r) => <BorrowRequest session={props.session} tool={r.tool} onDone={() => go('browse')} />}
+                {(r) => (
+                  <BorrowRequest session={props.session} tool={r.tool} back={r.back} onDone={() => go(r.back ? 'tools' : 'browse')} />
+                )}
+              </Match>
+              <Match when={route().name === 'note' && (route() as Extract<Route, { name: 'note' }>)} keyed>
+                {(r) => <NoteScreen session={props.session} note={r.note} onBack={() => go('tools')} />}
               </Match>
               <Match when={route().name === 'incoming' && (route() as Extract<Route, { name: 'incoming' }>)} keyed>
                 {(r) => (
